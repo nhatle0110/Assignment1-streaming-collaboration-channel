@@ -89,20 +89,39 @@ class ReliableConnection:
     # ---- TV3: Stream queues ----
 
     def send_stream(self, stream_id, data):
-        # TODO (TV3): split data into SEGMENT_SIZE chunks and append to _queues[stream_id]
-        raise NotImplementedError
+        """Append bytes to a stream, cut into segments."""
+        queue = self._queues.setdefault(stream_id, deque())
+        offset = self._next_offset.get(stream_id, 0)
+        for start in range(0, len(data), SEGMENT_SIZE):
+            queue.append((offset, data[start:start + SEGMENT_SIZE], False))
+            offset += min(SEGMENT_SIZE, len(data) - start)
+        self._next_offset[stream_id] = offset
 
     def enqueue_segment(self, stream_id, offset, data, fin):
-        # TODO (TV3): append relayed file segment (offset, data, fin) to _queues[stream_id]
-        raise NotImplementedError
+        """Queue a segment at a given offset (the server relaying a file)."""
+        self._queues.setdefault(stream_id, deque()).append((offset, data, fin))
 
     def cancel_stream(self, stream_id):
-        # TODO (TV3): drop queued segments and file source for stream_id
-        raise NotImplementedError
+        """Drop what is still queued for a stream and its file source."""
+        self._queues.pop(stream_id, None)
+        self._sources.pop(stream_id, None)
 
     def _next_segment(self):
-        # TODO (TV3): pick next segment from lowest stream_id first (control -> chat -> files)
-        raise NotImplementedError
+        """The next new segment: queued bytes, else the next block of a file, from the
+        lowest stream first (control 0, chat 1, then files), or None."""
+        for stream_id in sorted(self._queues.keys() | self._sources.keys()):
+            if self._queues.get(stream_id):
+                offset, data, fin = self._queues[stream_id].popleft()
+            elif stream_id in self._sources:
+                offset, data, fin = next(self._sources[stream_id], (None, None, None))
+                if data is None:
+                    del self._sources[stream_id]
+                    continue
+            else:
+                continue
+            self.next_seq += 1
+            return Segment(self.next_seq - 1, stream_id, offset, data, fin)
+        return None
 
     # ---- TV4: Flow control & lazy file source helpers ----
 
@@ -133,9 +152,20 @@ class ReliableConnection:
     # ---- TV3: Receiving DATA / dispatching ACK ----
 
     def on_packet(self, ptype, seq, flags, payload, now):
-        # TODO (TV3): dispatch ACK to _on_ack; accept DATA in [rcv_base-WINDOW, rcv_base+WINDOW-1],
-        #             ACK duplicates without redelivering, slide rcv_base, deliver to stream
-        raise NotImplementedError
+        """Feed a decrypted DATA or ACK packet."""
+        if ptype is PacketType.ACK:
+            self._on_ack(*decode_ack(payload), now)
+            return
+        if seq >= self.rcv_base + WINDOW or seq < self.rcv_base - WINDOW:
+            return                                  # outside the window: ignore
+        self._ack_due = True                        # ACK it, also if it is a duplicate
+        if seq < self.rcv_base or seq in self._received:
+            return                                  # duplicate: already delivered
+        self._received.add(seq)
+        while self.rcv_base in self._received:      # slide the receive window
+            self._received.remove(self.rcv_base)
+            self.rcv_base += 1
+        self._deliver(*decode_data(payload), bool(flags & FIN))
 
     # ---- TV1 (+ TV2 cwnd / TV4 peer_rwnd): Processing ACKs & RTT ----
 
