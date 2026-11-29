@@ -22,7 +22,6 @@ using the socket framework. It parses command-line arguments to configure the
 server's IP address and port, and then launches the backend server.
 """
 
-import socket
 import argparse
 import sys
 import platform
@@ -132,33 +131,6 @@ def setup_rst_block(ip, port):
             "--tcp-flags", "RST", "RST",
             "-j", "DROP"
         ], check=False)
-
-
-def parse_arguments():
-    """
-    Process arguments for server IP, port and Interface
-    Usage: server_tcp.py [PORT] [INTERFACE]
-           server_tcp.py [IP] [PORT] [INTERFACE]
-    """
-    global SERVER_IP, SERVER_PORT, SERVER_INTERFACE
-    
-    if len(sys.argv) == 2:
-        SERVER_PORT = int(sys.argv[1])
-    elif len(sys.argv) == 3:
-        # Could be IP PORT or PORT INTERFACE - detect by checking if first arg is IP
-        try:
-            int(sys.argv[1])
-            # First arg is integer, so it's PORT INTERFACE
-            SERVER_PORT = int(sys.argv[1])
-            SERVER_INTERFACE = sys.argv[2]
-        except ValueError:
-            # First arg is not integer, so it's IP PORT
-            SERVER_IP = sys.argv[1]
-            SERVER_PORT = int(sys.argv[2])
-    elif len(sys.argv) == 4:
-        SERVER_IP = sys.argv[1]
-        SERVER_PORT = int(sys.argv[2])
-        SERVER_INTERFACE = sys.argv[3]
 
 
 def main(ip, port, interface=None):

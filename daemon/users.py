@@ -1,7 +1,13 @@
 """
-daemon.users  [Owner: TV4 - Member 4]
+daemon.users
+~~~~~~~~~~~~
 
-User account store backed by db/users.json with salted PBKDF2-SHA256 hashes.
+User accounts in db/users.json, as salted password hashes (PBKDF2-HMAC-SHA256 from
+Python's hashlib); the password itself is never stored or logged.
+
+    {"alice": {"salt": "<hex>", "hash": "<hex>"}, ...}
+
+The server only reads the file. add() and save() create accounts offline (see README).
 """
 import hashlib
 import hmac
@@ -11,31 +17,39 @@ import re
 import secrets
 
 ITERATIONS = 100_000
-USERNAME = re.compile(r"[a-z0-9_]{2,32}")
+USERNAME = re.compile(r"[a-z0-9_]{2,32}")     # "*" (broadcast) can never be a username
 
 
 def _hash(password, salt):
-    # TODO (TV4): hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS)
-    raise NotImplementedError
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS)
 
 
 class UserStore:
     def __init__(self, path):
-        # TODO (TV4): load JSON user table from path if present
-        raise NotImplementedError
+        self.path = path
+        self._users = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                self._users = json.load(f)
 
     def exists(self, username):
-        # TODO (TV4): return True if username is in store
-        raise NotImplementedError
+        return username in self._users
 
     def verify(self, username, password):
-        # TODO (TV4): constant-time verify PBKDF2 hash with stored salt
-        raise NotImplementedError
+        record = self._users.get(username)
+        return record is not None and hmac.compare_digest(
+            _hash(password, bytes.fromhex(record["salt"])), bytes.fromhex(record["hash"]))
 
     def add(self, username, password):
-        # TODO (TV4): validate USERNAME, generate 16-byte salt, store hash (False if duplicate)
-        raise NotImplementedError
+        """Create an account; False if the name is taken."""
+        if not USERNAME.fullmatch(username):
+            raise ValueError(f"invalid username {username!r}")
+        if username in self._users:
+            return False
+        salt = secrets.token_bytes(16)
+        self._users[username] = {"salt": salt.hex(), "hash": _hash(password, salt).hex()}
+        return True
 
     def save(self):
-        # TODO (TV4): write user table to JSON file
-        raise NotImplementedError
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self._users, f, indent=2)

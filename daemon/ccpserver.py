@@ -1,8 +1,20 @@
 """
-daemon.ccpserver  [Owner: TV3 - Vo Minh Tri]
+daemon.ccpserver
+~~~~~~~~~~~~~~~~
 
-Central UDP server: one dispatcher thread receives all datagrams and routes
-each client to its own session thread (no shared lock between sessions).
+The central CCP server: one UDP socket for every client. What the JSON messages
+mean (login, chat, files) is in daemon.chatservice; this module is the packet side.
+
+Threads, as in the StreapRous packet dispatcher and the Lab's "one thread per client":
+  * dispatcher (serve_forever): recvfrom() only. A HELLO creates a session and
+    its thread; every other datagram is put in the inbox of its session, found
+    by connection_id and checked against the sender's address.
+  * one thread per session (_run_session): takes datagrams and work from its
+    inbox, decrypts, runs the Selective Repeat logic and the message handlers,
+    sends, and runs the timers (retransmission, heartbeat, login deadline).
+Only a session's own thread touches its ReliableConnection. A handler that must
+send to another user posts the send into that user's inbox (session.post). So no
+thread ever waits for another session's lock, and there is nothing to deadlock.
 """
 import argparse
 import itertools
@@ -20,16 +32,18 @@ from streaprous_socket.crypto import (HELLO_SIZE, CryptoError, create_server_key
 from streaprous_socket.reliable import ConnectionFailed
 from streaprous_socket.wire import (AUTH_DEADLINE, CHAT_STREAM, CONTROL_STREAM,
                                     HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, NONCE_SIZE,
-                                    CloseReason, MessageStream, PacketError, PacketType,
-                                    encode_message, is_file_stream, pack_header, unpack)
+                                    CloseReason, MessageStream, PacketError,
+                                    PacketType, encode_message, is_file_stream,
+                                    pack_header, unpack)
 
 from .chatservice import ChatService
 from .sessions import Session, SessionTable
 from .users import UserStore
 
 log = logging.getLogger("ccp.server")
-TICK = 0.02
-MAX_INBOX = 512
+
+TICK = 0.02            # a session thread wakes up at least this often for its timers
+MAX_INBOX = 512        # datagrams waiting for one session; beyond that they are dropped
 
 
 class CcpServer:
@@ -43,6 +57,8 @@ class CcpServer:
         self._sock.bind((host, port))
         self._sock.settimeout(1.0)
         log.info("listening on udp://%s:%d", *self._sock.getsockname())
+
+    # ---- dispatcher ----
 
     def serve_forever(self):
         while not self._stop.is_set():
@@ -92,6 +108,8 @@ class CcpServer:
         session.thread.start()
         log.info("session %08x from %s:%d", session.connection_id, *addr)
         self._sock.sendto(session.hello_ack, addr)
+
+    # ---- one thread per session ----
 
     def _run_session(self, session):
         try:
@@ -162,6 +180,8 @@ class CcpServer:
             self.close_session(session, CloseReason.TIMEOUT, "no login")
         elif now - session.last_send > HEARTBEAT_INTERVAL:
             self._send(session, PacketType.PING)
+
+    # ---- used by the chat service ----
 
     def send_message(self, session, msg_type, payload, msg_id=None):
         """Send one JSON message to a session. On the session's own thread it goes

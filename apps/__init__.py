@@ -10,4 +10,5 @@
 # while attending the course
 #
 
-from .sampleapp import create_sampleapp
+# FIX (ngoài TODO): sampleapp.py được thay bằng chatapp.py (ứng dụng chat của A1)
+from .chatapp import create_chatapp

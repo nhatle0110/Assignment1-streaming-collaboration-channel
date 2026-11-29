@@ -11,10 +11,9 @@
 #
 
 from .backend import create_backend
-from .proxy import create_proxy
+# FIX (ngoài TODO): daemon/proxy.py đã bỏ (proxy dùng TCP của hệ điều hành, A1 không dùng)
 from .streaprous import StreapRous
 from .response import Response
 from .request import Request
-from .backend import create_backend
 from .httpadapter import HttpAdapter
 from .dictionary import CaseInsensitiveDict

@@ -17,7 +17,6 @@ daemon.request
 This module provides a Request object to manage and persist 
 request settings (cookies, auth, proxies).
 """
-from .dictionary import CaseInsensitiveDict
 
 class Request():
     """The fully mutable "class" `Request <Request>` object,
@@ -81,7 +80,9 @@ class Request():
             if path == '/':
                 path = '/index.html'
         except Exception:
-            return None, None
+            # FIX (ngoài TODO): trả về 3 giá trị như nhánh bình thường; bản gốc trả 2 giá trị
+            # nên prepare() (gán cho 3 biến) bị ValueError khi dòng request hỏng.
+            return None, None, None
 
         return method, path, version
              
@@ -108,35 +109,34 @@ class Request():
         """Prepares the entire request with the given parameters."""
 
         # Prepare the request line from the request header
-        print("[Request] prepare request missg {}".format(request))
+        # FIX (ngoài TODO): chỉ in dòng đầu; bản gốc in cả request, lộ mật khẩu và nội dung file.
+        print("[Request] prepare request {}".format(request.split("\r\n", 1)[0]))
         self.method, self.path, self.version = self.extract_request_line(request)
         print("[Request] {} path {} version {}".format(self.method, self.path, self.version))
 
         #
-        # TODO:  Parse headers and body 
+        # TODO (DONE):  Parse headers and body
         # with self.fetch_headers_body(request)
         # and self.prepare_headers(self._raw_headers)
         #
-
-        # self._raw_headers = ... 
-        # self._raw_body =...
-        # self.headers = ...
-        
-        self.prepare_headers(self._raw_headers)
+        self._raw_headers, self._raw_body = self.fetch_headers_body(request)
+        self.headers = self.prepare_headers(self._raw_headers)
+        self.body = self._raw_body
         print("[Request] Parsed headers: {}".format(self.headers))
 
         #
         # @bksysnet Preapring the webapp hook with StreapRous instance
         # The default behaviour with HTTP server is empty routed
         #
-        # TODO manage the webapp hook in this mounting point
+        # TODO (DONE) manage the webapp hook in this mounting point:
+        # a route is matched on (method, exact path); no route means a static file.
         #
-        
-        if not routes == {}:
+
+        if routes:
             self.routes = routes
             print("[Request] Routing METHOD {} path {}".format(self.method, self.path))
             self.hook = routes.get((self.method, self.path))
-            print("[Request] Hook has request {}".format(request))
+            print("[Request] Hook {}".format(self.hook))
             #
             # self.hook manipulation goes here
             # ...
@@ -144,36 +144,12 @@ class Request():
 
         cookies = self.headers.get('cookie', '')
             #
-            #  TODO: implement the cookie function here
+            #  TODO (DONE): implement the cookie function here
             #        by parsing the header            #
+        self.cookies = {}
+        for pair in cookies.split(';'):
+            if '=' in pair:
+                key, value = pair.split('=', 1)
+                self.cookies[key.strip()] = value.strip()
 
         return
-
-    def prepare_body(self, data, files, json=None):
-        self.prepare_content_length(self.body)
-        self.body = body
-        #
-        # TODO prepare the request authentication
-        #
-	# self.auth = ...
-        return
-
-
-    def prepare_content_length(self, body):
-        self.headers["Content-Length"] = "0"
-        #
-        # TODO prepare the request authentication
-        #
-	# self.auth = ...
-        return
-
-
-    def prepare_auth(self, auth, url=""):
-        #
-        # TODO prepare the request authentication
-        #
-	# self.auth = ...
-        return
-
-    def prepare_cookies(self, cookies):
-            self.headers["Cookie"] = cookies

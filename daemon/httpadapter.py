@@ -22,11 +22,6 @@ Request and Response objects to handle client-server communication.
 
 from .request import Request
 from .response import Response
-from .dictionary import CaseInsensitiveDict
-
-import asyncio
-import inspect
-import time
 
 # Import streaprous raw connection functions
 from streaprous_socket.streaprous_raw_connection import (
@@ -34,6 +29,35 @@ from streaprous_socket.streaprous_raw_connection import (
     run_conn_send,
     close_connection
 )
+
+
+def read_request(conn_recv):
+    """FIX (ngoài TODO): read a whole HTTP request, not just one segment.
+
+    The original handle_client_raw called run_conn_recv once, but a browser sends a
+    request with a body (a file upload) in many TCP segments. Read until the blank
+    line, then read Content-Length bytes of body. The bytes are decoded with
+    surrogateescape so a binary body comes back exactly with
+    body.encode("utf-8", "surrogateescape").
+    """
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn_recv()
+        if not chunk:
+            return ""
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    length = 0
+    for line in head.split(b"\r\n")[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
+            length = int(value)
+    while len(body) < length:
+        chunk = conn_recv()
+        if not chunk:
+            return ""
+        body += chunk
+    return (head + b"\r\n\r\n" + body).decode("utf-8", "surrogateescape")
 
 class HttpAdapter:
     """
@@ -99,51 +123,6 @@ class HttpAdapter:
         #: raw socket for streaprous communication
         self.raw_socket = None
 
-    def handle_client(self, conn, addr, routes):
-        """
-        Handle an incoming client connection.
-
-        This method reads the request from the socket, prepares the request object,
-        invokes the appropriate route handler if available, builds the response,
-        and sends it back to the client.
-
-        :param conn (socket): The client socket connection.
-        :param addr (tuple): The client's address.
-        :param routes (dict): The route mapping for dispatching requests.
-        """
-
-        # Connection handler.
-        self.conn = conn
-        # Connection address.
-        self.connaddr = addr
-        # Request handler
-        req = self.request
-        # Response handler
-        resp = self.response
-
-        # Handle the request
-        msg = conn.recv(1024).decode()
-        req.prepare(msg, routes)
-        print("[HttpAdapter] Invoke handle_client connection {}".format(addr))
-
-        # Handle request hook
-        response = b""
-        try:
-            if req.hook:
-                #
-                # TODO: handle for App hook here
-                #
-                response = b""
-            else:
-                # Build response
-                response = resp.build_response(req)
-        except Exception as e:
-            print("[HttpAdapter] Error building response: {}".format(e))
-            response = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
-
-        #print("[HttpAdapter] Response content {}".format(response))
-        conn.sendall(response)
-        conn.close()
 
     def handle_client_raw(self, raw_socket, conn_info, routes):
         """
@@ -165,22 +144,24 @@ class HttpAdapter:
         print("[HttpAdapter] Invoke handle_client_raw for {}:{}".format(conn_info.client_ip, conn_info.client_port))
 
         # Receive data using streaprous raw connection
-        data = run_conn_recv(raw_socket, conn_info)
-        
-        if not data:
+        msg = read_request(lambda: run_conn_recv(raw_socket, conn_info))
+
+        if not msg:
             print("[HttpAdapter] No data received or connection closed")
             return
 
         # Prepare request
-        msg = data.decode("utf-8")
         req.prepare(msg, routes)
-        
+
         # Handle request hook
         if req.hook:
             #
-            # TODO: handle for App hook here
+            # TODO (DONE): handle for App hook here
+            # The route handler gets (headers, body) and returns the JSON reply body.
             #
-            response = ""
+            resp._content = req.hook(req.headers, req.body)
+            resp.headers['Content-Type'] = 'application/json'
+            response = resp.build_response_header(req) + resp._content
         else:
             # Build response - returns bytes
             response = resp.build_response(req)
@@ -189,188 +170,12 @@ class HttpAdapter:
         response = response if isinstance(response, bytes) else response.encode("utf-8")
         print(f"[HttpAdapter] HTTP Response ({len(response)} bytes): {response[:200]}")
         #
-        # TODO run_conn_send packet
-        # run_conn_send(..)
-        
-        # Wait longer to ensure response is transmitted, client processes it, and sends ACK
-        import time
-        time.sleep(5.0)
-        
+        # TODO (DONE) run_conn_send packet
+        # run_conn_send returns once the browser has ACKed every byte,
+        # so the fixed 5-second wait of the draft is no longer needed.
+        run_conn_send(raw_socket, conn_info, response)
+
         # Close connection with FIN packet
         #
-        # TODO run_conn_send packet
-        # close_connection(...)
-
-    async def handle_client_coroutine(self, reader, writer):
-        """
-        Handle an incoming client connection using stream reader writer asynchronously.
-
-        This method reads the request from the socket, prepares the request object,
-        invokes the appropriate route handler if available, builds the response,
-        and sends it back to the client.
-
-        :param conn (socket): The client socket connection.
-        :param addr (tuple): The client's address.
-        :param routes (dict): The route mapping for dispatching requests.
-        """
-        # Request handler
-        req = self.request
-        # Response handler
-        resp = self.response
-
-        print("[HttpAdapter] Invoke handle_client_coroutine connection {})".format(addr))
-        addr = writer.get_extra_info("peername")
-
-        # TODO Handle the request asynchronously
-        msg = await reader.read(1024)
-
-
-        req.prepare(msg.decode("utf-8"), routes={})
-
-        # Handle request hook
-        if req.hook:
-            #
-            # TODO: handle for App hook here
-            #
-            response = ""
-
-        # Build response
-        #print("[HttpAdapter] Start **ASYNC** build_response with type {}".format(type(req)))
-        response = resp.build_response(req)
-
-        # Send all the response asynchronously
-        writer.write(response)
-        await writer.drain()
-
-    @property
-    def extract_cookies(self, req, resp):
-        """
-        Build cookies from the :class:`Request <Request>` headers.
-
-        :param req:(Request) The :class:`Request <Request>` object.
-        :param resp: (Response) The res:class:`Response <Response>` object.
-        :rtype: cookies - A dictionary of cookie key-value pairs.
-        """
-        cookies = {}
-        for header in headers:
-            if header.startswith("Cookie:"):
-                cookie_str = header.split(":", 1)[1].strip()
-                for pair in cookie_str.split(";"):
-                    key, value = pair.strip().split("=")
-                    cookies[key] = value
-        return cookies
-
-    def build_response(self, req, resp):
-        """Builds a :class:`Response <Response>` object 
-
-        :param req: The :class:`Request <Request>` used to generate the response.
-        :param resp: The  response object.
-        :rtype: Response
-        """
-        response = Response()
-
-        # Set encoding.
-        response.encoding = get_encoding_from_headers(response.headers)
-        response.raw = resp
-        response.reason = response.raw.reason
-
-        if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
-        else:
-            response.url = req.url
-
-        # Add new cookies from the server.
-        response.cookies = extract_cookies(req)
-
-        # Give the Response some context.
-        response.request = req
-        response.connection = self
-
-        return response
-
-    def build_json_response(self, req, resp):
-        """Builds a :class:`Response <Response>` object from JSON data
-
-        :param req: The :class:`Request <Request>` used to generate the response.
-        :param resp: The  response object.
-        :rtype: Response
-        """
-        response = Response(req)
-
-        # Set encoding.
-        response.raw = resp
-
-        if isinstance(req.url, bytes):
-            response.url = req.url.decode("utf-8")
-        else:
-            response.url = req.url
-
-        # Give the Response some context.
-        response.request = req
-        response.connection = self
-
-        return response
-
-
-    # def get_connection(self, url, proxies=None):
-        # """Returns a url connection for the given URL. 
-
-        # :param url: The URL to connect to.
-        # :param proxies: (optional) A Requests-style dictionary of proxies used on this request.
-        # :rtype: int
-        # """
-
-        # proxy = select_proxy(url, proxies)
-
-        # if proxy:
-            # proxy = prepend_scheme_if_needed(proxy, "http")
-            # proxy_url = parse_url(proxy)
-            # if not proxy_url.host:
-                # raise InvalidProxyURL(
-                    # "Please check proxy URL. It is malformed "
-                    # "and could be missing the host."
-                # )
-            # proxy_manager = self.proxy_manager_for(proxy)
-            # conn = proxy_manager.connection_from_url(url)
-        # else:
-            # # Only scheme should be lower case
-            # parsed = urlparse(url)
-            # url = parsed.geturl()
-            # conn = self.poolmanager.connection_from_url(url)
-
-        # return conn
-
-
-    def add_headers(self, request):
-        """
-        Add headers to the request.
-
-        This method is intended to be overridden by subclasses to inject
-        custom headers. It does nothing by default.
-
-        
-        :param request: :class:`Request <Request>` to add headers to.
-        """
-        pass
-
-    def build_proxy_headers(self, proxy):
-        """Returns a dictionary of the headers to add to any request sent
-        through a proxy. 
-
-        :class:`HttpAdapter <HttpAdapter>`.
-
-        :param proxy: The url of the proxy being used for this request.
-        :rtype: dict
-        """
-        headers = {}
-        #
-        # TODO: build your authentication here
-        #       username, password =...
-        # we provide dummy auth here
-        #
-        username, password = ("user1", "password")
-
-        if username:
-            headers["Proxy-Authorization"] = (username, password)
-
-        return headers
+        # TODO (DONE) run_conn_send packet
+        close_connection(raw_socket, conn_info)

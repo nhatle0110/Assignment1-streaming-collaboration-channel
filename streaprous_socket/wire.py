@@ -1,5 +1,6 @@
 """
-streaprous_socket.wire  [Owner: TV3 - Vo Minh Tri]
+streaprous_socket.wire
+~~~~~~~~~~~~~~~~~~~~~~
 
 Everything CCP (CollabNet Channel Protocol) puts on the wire. All numbers are big-endian.
 
