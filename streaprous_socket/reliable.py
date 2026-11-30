@@ -83,8 +83,29 @@ class ReliableConnection:
     """Selective Repeat + RTT/Timeout + Flow Control + CUBIC + Streams."""
 
     def __init__(self, on_stream_data, buffered_bytes):
-        # TODO (TV1/TV2/TV3/TV4): init sender, cubic, RTT/timeout, queues/sources, receiver & rwnd_limit
-        raise NotImplementedError
+        self._deliver = on_stream_data
+        self._buffered_bytes = buffered_bytes
+        # sender
+        self.next_seq = 1
+        self.in_flight = {}             # seq -> Segment, sent and not yet ACKed
+        self._lost = []                 # Segments to resend at the next poll
+        self.peer_rwnd = WINDOW
+        self.cubic = Cubic()
+        self._recovery_seq = 0          # next_seq when cwnd was last cut
+        self.estimated_rtt = None
+        self.dev_rtt = 0.0
+        self.timeout = INITIAL_TIMEOUT
+        self.sent = self.resent = 0     # DATA packets, for the network panel
+        self._transmissions = 0
+        self._queues = {}               # stream -> deque of (offset, data, fin) to send
+        self._sources = {}              # stream -> iterator of (offset, data, fin), a file
+        self._next_offset = {}
+        self._acked_bytes = {}
+        # receiver
+        self.rcv_base = 1
+        self._received = set()          # seqs > rcv_base already received
+        self._ack_due = False           # DATA arrived since our last ACK
+        self.rwnd_limit = WINDOW        # upper bound of our rwnd; the server's relay lowers it
 
     # ---- TV3: Stream queues ----
 
@@ -126,28 +147,31 @@ class ReliableConnection:
     # ---- TV4: Flow control & lazy file source helpers ----
 
     def attach_source(self, stream_id, segments):
-        # TODO (TV4): register file segment iterator read only when window is open
-        raise NotImplementedError
+        """Send a file from an iterator of (offset, data, fin), read only as the window opens."""
+        self._sources[stream_id] = segments
 
     def queued_segments(self, stream_id):
-        # TODO (TV4): number of segments queued on stream_id (used by server relay backlog)
-        raise NotImplementedError
+        return len(self._queues.get(stream_id, ()))
 
     def acked_bytes(self, stream_id):
-        # TODO (TV4): total ACKed payload bytes on stream_id
-        raise NotImplementedError
+        return self._acked_bytes.get(stream_id, 0)
 
     def stream_pending(self, stream_id):
-        # TODO (TV4): True if stream still has queued, unread, or in-flight segments
-        raise NotImplementedError
+        """True while the stream still has data queued, unread or unACKed."""
+        return (bool(self._queues.get(stream_id)) or stream_id in self._sources
+                or any(s.stream_id == stream_id for s in self.in_flight.values()))
 
     def receive_window(self):
-        # TODO (TV4): free = (RCV_BUFFER - _buffered_bytes()) // SEGMENT_SIZE; clamp with rwnd_limit
-        raise NotImplementedError
+        """The rwnd we advertise: free receive buffer, in segments (flow control)."""
+        free = (RCV_BUFFER - self._buffered_bytes()) // SEGMENT_SIZE
+        return max(0, min(self.rwnd_limit, free))
 
     def _window_open(self):
-        # TODO (TV4): in_flight < max(1, min(int(cwnd), peer_rwnd)) and next_seq < send_base + WINDOW
-        raise NotImplementedError
+        """May a NEW packet be sent? All three windows must allow it."""
+        send_base = min(self.in_flight, default=self.next_seq)
+        allowed = min(int(self.cubic.cwnd), self.peer_rwnd)   # congestion, flow control
+        return (len(self.in_flight) < max(1, allowed)          # rwnd = 0: still probe with 1
+                and self.next_seq < send_base + WINDOW)        # Selective Repeat window
 
     # ---- TV3: Receiving DATA / dispatching ACK ----
 
@@ -170,11 +194,10 @@ class ReliableConnection:
     # ---- TV1 (+ TV2 cwnd / TV4 peer_rwnd): Processing ACKs & RTT ----
 
     def _on_ack(self, rwnd, rcv_base, seqs, now):
-        # TODO (TV4): update self.peer_rwnd = rwnd
+        self.peer_rwnd = rwnd 
         # TODO (TV1): remove ACKed segments from in_flight, Karn sample_rtt, _reset_timeout,
         #             increment later_acks and collect lost (>= FAST_RETRANSMIT)
         # TODO (TV2): call self.cubic.on_ack(now) and _congestion_event(lost, now, timeout=False)
-        raise NotImplementedError
 
     def _sample_rtt(self, sample):
         # TODO (TV1): EstimatedRTT = 0.875*Est + 0.125*Sample; DevRTT = 0.75*Dev + 0.25*|Sample-Est|
@@ -194,10 +217,17 @@ class ReliableConnection:
     # ---- Poll loop (TV1 resends, TV4 new data, TV3 ACKs) & transmit (TV1) ----
 
     def poll(self, now):
+        out = []
         # TODO (TV1): check expired -> double timeout, call _congestion_event(timeout=True), resend lost+expired
-        # TODO (TV4): while _window_open(), pull _next_segment() and transmit
+        while self._window_open():
+            segment = self._next_segment()
+            if segment is None:
+                break
+            self.in_flight[segment.seq] = segment
+            self.sent += 1
+            out.append(self._transmit(segment, now))
         # TODO (TV3): if _ack_due, emit ACK(receive_window(), rcv_base, sorted(_received))
-        raise NotImplementedError
+        return out
 
     def _transmit(self, segment, now):
         # TODO (TV1): stamp sent_at, sent_order, reset later_acks, return Outgoing(DATA)
