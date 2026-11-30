@@ -1,14 +1,29 @@
 """
-streaprous_socket.crypto  [Owner: TV4 - Member 4]
+streaprous_socket.crypto [D.Nhat]
 
-t-tls style security (Kurose ch. 8): RSA-2048 OAEP key exchange, 4 derived
-session keys (Kc, Ks, Mc, Ms), AES-256-CBC + HMAC-SHA256, replay protection.
+The security layer of CCP, built like the course's "t-tls" (Kurose & Ross, chapter 8).
+
+Handshake, one round trip:
+    client -> HELLO      Rc || K+(MS)       MS = 32 random bytes (the master secret),
+                                            encrypted with the server's RSA public key
+    server -> HELLO_ACK  Rs || HMAC(Ms, "server finished" || Rc || Rs)
+The client already has the server's public key (cert/server_public.pem), so only
+the real server can read MS, and only it can produce the HMAC in HELLO_ACK: a
+man in the middle is detected. Rc and Rs are nonces: a replayed HELLO gives a new
+Rs and therefore new keys.
+
+Key derivation: four keys, each HMAC-SHA256(MS, label || Rc || Rs)
+    Kc, Mc  encryption and MAC key for client -> server
+    Ks, Ms  encryption and MAC key for server -> client
+
+Every later packet ("record"):
+    header || IV(16) || AES-256-CBC(K, IV, payload) || HMAC-SHA256(M, header || IV || ciphertext)
+The MAC covers the header, so the type and the sequence number cannot be changed,
+and the receiver's sequence-number window drops replayed packets.
 """
-import hashlib
 import hmac
 import os
 import secrets
-import struct
 from dataclasses import dataclass
 
 from cryptography.hazmat.primitives import hashes, padding, serialization
@@ -26,35 +41,36 @@ HELLO_SIZE = NONCE_SIZE + RSA_BITS // 8
 HELLO_ACK_SIZE = NONCE_SIZE + MAC_SIZE
 _OAEP = OAEP(mgf=MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
-
 class CryptoError(Exception):
     """Bad MAC, invalid padding, or replayed packet."""
 
-
+# ---- server key pair (files in cert/) ----
 def create_server_key(private_path, public_path):
-    # TODO (TV4): generate RSA-2048 key pair and save PEM files
-    raise NotImplementedError
-
+    """Generate the server's RSA key pair and write both PEM files."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=RSA_BITS)
+    with open(private_path, "wb") as f:
+        os.chmod(private_path, 0o600)
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    with open(public_path, "wb") as f:
+        f.write(key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
 
 def load_private_key(path):
-    # TODO (TV4): load PEM private key
-    raise NotImplementedError
-
+    with open(path, "rb") as f:
+        return serialization.load_pem_private_key(f.read(), password=None)
 
 def load_public_key(path):
-    # TODO (TV4): load PEM public key
-    raise NotImplementedError
+    with open(path, "rb") as f:
+        return serialization.load_pem_public_key(f.read())
 
-
+# ---- handshake ----
 def new_master_secret(public_key):
-    # TODO (TV4): generate 32-byte MS and encrypt with server public_key (OAEP); return (ms, enc)
-    raise NotImplementedError
-
+    """Client side: a fresh master secret and its RSA encryption K+(MS)."""
+    master = secrets.token_bytes(MASTER_SECRET_SIZE)
+    return master, public_key.encrypt(master, _OAEP)
 
 def open_master_secret(private_key, encrypted):
-    # TODO (TV4): decrypt MS with server private_key (OAEP)
-    raise NotImplementedError
-
+    """Server side: K-(K+(MS)) = MS. Raises ValueError for anything not made with our key."""
+    return private_key.decrypt(encrypted, _OAEP)
 
 @dataclass
 class SessionKeys:
@@ -63,26 +79,37 @@ class SessionKeys:
     recv_key: bytes
     recv_mac: bytes
     server_mac: bytes
-    send_counter: int = 0
-    recv_counter: int = 0
-
 
 def derive_keys(master, rc, rs, is_server):
-    # TODO (TV4): KDF using HMAC-SHA256(master, label || rc || rs) -> Kc, Ks, Mc, Ms
-    raise NotImplementedError
-
+    """The key derivation function: four keys from MS and both nonces."""
+    kc, ks, mc, ms = (hmac.digest(master, label + rc + rs, "sha256")
+                      for label in (b"Kc", b"Ks", b"Mc", b"Ms"))
+    if is_server:
+        return SessionKeys(ks, ms, kc, mc, ms)
+    return SessionKeys(kc, mc, ks, ms, ms)
 
 def finished_tag(keys, rc, rs):
-    # TODO (TV4): HMAC-SHA256(keys.server_mac, b"server finished" + rc + rs)
-    raise NotImplementedError
+    return hmac.digest(keys.server_mac, b"server finished" + rc + rs, "sha256")
 
-
+# ---- records ----
 def seal(keys, ptype, flags, connection_id, seq, payload):
-    # TODO (TV4): increment send_counter, AES-256-CBC encrypt (counter || payload),
-    #             pack header, append HMAC-SHA256 over (header || iv || ciphertext)
-    raise NotImplementedError
-
+    """A complete encrypted datagram: header || IV || ciphertext || MAC."""
+    padder = padding.PKCS7(128).padder()
+    padded = padder.update(payload) + padder.finalize()
+    iv = secrets.token_bytes(IV_SIZE)
+    encryptor = Cipher(algorithms.AES(keys.send_key), modes.CBC(iv)).encryptor()
+    ciphertext = encryptor.update(padded) + encryptor.finalize()
+    header = pack_header(ptype, flags, connection_id, seq, IV_SIZE + len(ciphertext) + MAC_SIZE)
+    record = header + iv + ciphertext
+    return record + hmac.digest(keys.send_mac, record, "sha256")
 
 def unseal(keys, header: Header, body):
-    # TODO (TV4): verify HMAC (constant-time), decrypt AES-CBC, reject counter <= recv_counter
-    raise NotImplementedError
+    """Check the MAC, then decrypt. CryptoError if the MAC is wrong."""
+    record, mac = header.raw + body[:-MAC_SIZE], body[-MAC_SIZE:]
+    if not hmac.compare_digest(mac, hmac.digest(keys.recv_mac, record, "sha256")):
+        raise CryptoError("bad MAC")
+    iv, ciphertext = body[:IV_SIZE], body[IV_SIZE:-MAC_SIZE]
+    decryptor = Cipher(algorithms.AES(keys.recv_key), modes.CBC(iv)).decryptor()
+    unpadder = padding.PKCS7(128).unpadder()
+    padded = decryptor.update(ciphertext) + decryptor.finalize()
+    return unpadder.update(padded) + unpadder.finalize()
