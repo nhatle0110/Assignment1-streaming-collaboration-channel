@@ -56,25 +56,39 @@ class Cubic:
     """Congestion window (cwnd) in packets."""
 
     def __init__(self):
-        # TODO (TV2): init cwnd=1.0, ssthresh=WINDOW, w_max=WINDOW, epoch=None, k=0.0
-        raise NotImplementedError
+        self.cwnd = 1.0
+        self.ssthresh = WINDOW
+        self.w_max = WINDOW
+        self.epoch = None       # start of CUBIC curve; None during slow start
+        self.k = 0.0
 
     def on_ack(self, now):
-        # TODO (TV2): slow start (+1/ACK), then CUBIC W(t)=C*(t-K)^3+Wmax,
-        #             cap <= 1.5*cwnd (RFC 9438), floor >= AIMD (+1/cwnd), cap <= WINDOW
-        raise NotImplementedError
+        if self.cwnd < self.ssthresh:
+            self.cwnd += 1                                  # slow start
+        else:
+            if self.epoch is None:                          # slow start ended
+                self._start_curve(now)
+            target = CUBIC_C * (now - self.epoch - self.k) ** 3 + self.w_max
+            # Cap growth at +50% per RTT (RFC 9438), also after an idle pause.
+            target = min(target, 1.5 * self.cwnd)
+            self.cwnd += max(target - self.cwnd, 1.0) / self.cwnd     # at least AIMD
+        self.cwnd = min(self.cwnd, WINDOW)
 
     def on_fast_retransmit(self, now):
-        # TODO (TV2): w_max = cwnd; cwnd = ssthresh = max(2.0, cwnd * CUBIC_BETA); _start_curve(now)
-        raise NotImplementedError
+        self.w_max = self.cwnd
+        self.cwnd = self.ssthresh = max(2.0, self.cwnd * CUBIC_BETA)
+        self._start_curve(now)
 
     def _start_curve(self, now):
-        # TODO (TV2): epoch = now; k = (max(0.0, w_max - cwnd) / CUBIC_C) ** (1 / 3)
-        raise NotImplementedError
+        """Start W(t) at current cwnd; K is time to reach Wmax again."""
+        self.epoch = now
+        self.k = (max(0.0, self.w_max - self.cwnd) / CUBIC_C) ** (1 / 3)
 
     def on_timeout(self):
-        # TODO (TV2): w_max = cwnd; ssthresh = max(2.0, cwnd * CUBIC_BETA); cwnd = 1.0; epoch = None
-        raise NotImplementedError
+        self.w_max = self.cwnd
+        self.ssthresh = max(2.0, self.cwnd * CUBIC_BETA)
+        self.cwnd = 1.0
+        self.epoch = None
 
 
 # ---- Shared transport state machine ----
@@ -210,9 +224,14 @@ class ReliableConnection:
     # ---- TV2: Congestion event (cut once per loss burst) ----
 
     def _congestion_event(self, lost, now, timeout):
-        # TODO (TV2): ignore if max(seq) < _recovery_seq; update _recovery_seq = next_seq;
-        #             call cubic.on_timeout() or cubic.on_fast_retransmit(now)
-        raise NotImplementedError
+        """Cut cwnd once per loss burst; ignore packets sent before the last cut."""
+        if max(s.seq for s in lost) < self._recovery_seq:
+            return
+        self._recovery_seq = self.next_seq
+        if timeout:
+            self.cubic.on_timeout()
+        else:
+            self.cubic.on_fast_retransmit(now)
 
     # ---- Poll loop (TV1 resends, TV4 new data, TV3 ACKs) & transmit (TV1) ----
 
