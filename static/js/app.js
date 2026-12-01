@@ -38,7 +38,6 @@ const state = {
   users: new Map(),     // online usernames -> {ip, port}
   convs: new Map(),     // "*" or username -> [{sender, text, ts}]
   transfers: new Map(), // file_id -> transfer
-  net: {},
   active: "*",
 };
 
@@ -57,7 +56,6 @@ function h(tag, props, ...kids) {
   return el;
 }
 
-const initials = (name) => (name || "?").slice(0, 2).toUpperCase();
 const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 function fmtBytes(n) {
   if (n < 1024) return n + " B";
@@ -102,7 +100,6 @@ function backToLogin() {
   state.users.clear();
   state.convs.clear();
   state.transfers.clear();
-  state.net = {};
   state.active = "*";
   setLoginBusy(false);
   showView(false);
@@ -163,19 +160,18 @@ function selectConv(key) {
   $("text-input").focus();
 }
 
-function convButton(key, avatar, label) {
+function convButton(key, label) {
   return h("li", {}, h("button", {
     type: "button", class: key === state.active ? "act" : "", onclick: () => selectConv(key),
     "aria-current": key === state.active ? "true" : false,
-  }, h("span", { class: "av" }, avatar), h("span", { class: "name" }, label),
+  }, h("span", { class: "name" }, label),
   key !== "*" ? h("span", { class: "dot", title: "online" }) : null));
 }
 
 function renderSidebar() {
-  $("channel-list").replaceChildren(convButton("*", "#", "Global chat"));
+  $("channel-list").replaceChildren(convButton("*", "Global chat"));
   const names = [...state.users.keys()].filter((n) => n !== state.me).sort((a, b) => a.localeCompare(b));
-  $("user-list").replaceChildren(...names.map((n) => convButton(n, initials(n), n)));
-  $("self-avatar").textContent = initials(state.me);
+  $("user-list").replaceChildren(...names.map((n) => convButton(n, n)));
   $("self-name").textContent = state.me || "";
 }
 
@@ -201,7 +197,7 @@ function renderMessages() {
   }
   box.replaceChildren(...items.map((it) => {
     const mine = it.sender === state.me;
-    return h("div", { class: "m" + (mine ? " mine" : "") }, h("div", { class: "av" }, initials(it.sender)),
+    return h("div", { class: "m" + (mine ? " mine" : "") },
       h("div", {}, h("div", { class: "meta" }, it.sender + " · " + fmtTime(it.ts)), h("div", { class: "bubble" }, it.text)));
   }));
   if (stick) box.scrollTop = box.scrollHeight;
@@ -303,21 +299,6 @@ async function respond(t, accepted) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Network status card                                                */
-/* ------------------------------------------------------------------ */
-function renderNet() {
-  const net = state.net;
-  const row = (k, v) => h("div", { class: "row" }, h("span", {}, k), h("span", {}, v));
-  $("net-card").replaceChildren(
-    row("State", CONN_TEXT[state.conn] || state.conn),
-    row("RTT", net.rtt_ms != null ? Math.round(net.rtt_ms) + " ms" : "—"),
-    row("Timeout", net.timeout_ms != null ? Math.round(net.timeout_ms) + " ms" : "—"),
-    row("Resent", net.resent != null ? (net.resent * 100).toFixed(1) + "%" : "—"),
-    row("cwnd", net.cwnd != null ? net.cwnd + " packets" : "—"),
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /* Events from the agent                                              */
 /* ------------------------------------------------------------------ */
 function handleEvent(ev) {
@@ -325,9 +306,6 @@ function handleEvent(ev) {
     case "conn":
       state.conn = ev.state;
       if (ev.state === "disconnected" && !state.me) setLoginBusy(false);
-      break;
-    case "net":
-      Object.assign(state.net, ev);
       break;
     case "auth_ack":
       setLoginBusy(false);
@@ -374,14 +352,12 @@ function handleEvents(events) {
   if (state.me) {
     renderSidebar();
     renderHeader();
-    renderNet();
   }
 }
 
 /* ------------------------------------------------------------------ */
 /* Start                                                              */
 /* ------------------------------------------------------------------ */
-renderNet();
 renderTransfers();
 Api.startEvents(handleEvents, (up) => {
   if (state.link === up) return;
