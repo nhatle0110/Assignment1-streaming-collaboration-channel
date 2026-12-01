@@ -163,7 +163,7 @@ class Response():
                 base_dir = BASE_DIR+"www/"
             else:
                 # TODO (DONE): plain, css, javascript, csv, xml, ... are static objects
-                # (bản gốc gọi handle_text_other, một hàm không tồn tại)
+                # (original called undefined handle_text_other)
                 base_dir = BASE_DIR+"static/"
         elif main_type == 'image':
             base_dir = BASE_DIR+"static/"

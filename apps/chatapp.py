@@ -3,8 +3,8 @@ apps.chatapp
 ~~~~~~~~~~~~
 
 The browser front end: a StreapRous webapp (like the framework's sampleapp) whose
-routes call one user's Agent. The page itself (www/index.html, static/js,
-static/css) is served by the framework as static files.
+routes call one user's Agent. The page itself (www/index.html, static/js)
+is served by the framework as static files.
 
     POST /api/login         {username, password}
     POST /api/send          {target, text}             target "*" = everyone

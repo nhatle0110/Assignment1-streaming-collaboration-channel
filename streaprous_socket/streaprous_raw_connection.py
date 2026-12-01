@@ -27,7 +27,7 @@ import threading
 import time
 import queue
 from collections import namedtuple
-# FIX (ngoài TODO): netifaces is optional (get_interface_ip already has a
+# FIX: netifaces is optional (get_interface_ip already has a
 # fallback); wrapping the import lets UDP server & tests run without it.
 try:
     import netifaces
@@ -671,7 +671,7 @@ def run_conn_recv(s: socket.socket, conn_info: conn_struct) -> bytes:
                 app_payload = tcp_packet[tcp_header_len:]
 
                 if len(app_payload) > 0 and pkt_seq != session.client_seq:
-                    # FIX (ngoài TODO): a duplicate or out-of-order segment. The original code
+                    # FIX: a duplicate or out-of-order segment. The original code
                     # returned it as if it were the next bytes, which corrupts an upload.
                     # As a Go-Back-N receiver: deliver nothing, ACK the byte we expect.
                     ack_packet = build_tcp_packet(session.server_ip, client_ip, listen_port, client_port,
@@ -727,7 +727,7 @@ def run_conn_send(s: socket.socket, conn_info: conn_struct, payload: bytes) -> i
     """
     Send data on an established connection using raw sockets.
 
-    FIX (ngoài TODO): the original sent the whole payload as ONE segment and never
+    FIX: the original sent the whole payload as ONE segment and never
     resent it, so a reply larger than the MTU was fragmented and a lost segment was
     lost for good. Now it is Go-Back-N: segments of at most TCP_MSS bytes, up to
     SEND_WINDOW in flight, cumulative ACKs (read from this connection's dispatcher

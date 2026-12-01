@@ -20,7 +20,7 @@ from streaprous_socket.udp_connection import Connection
 
 from .filetransfer import FileReceiver, file_info, iter_segments
 
-TICK = 0.2              # progress bars and the network panel are updated this often
+TICK = 0.2              # progress bars are updated this often
 AUTH_TIMEOUT = 10.0
 LONG_POLL = 25.0        # /api/events waits this long for a new event
 KEEP_EVENTS = 10_000    # older events are forgotten (their indices keep counting)
@@ -49,7 +49,7 @@ class Agent:
         self._early = {}               # stream_id -> segments that came before FILE_READY
         threading.Thread(target=self._ticker, daemon=True).start()
 
-    # ---- events (long-polled by the browser, read by the CLI) ----
+    # ---- events (long-polled by the browser) ----
 
     def push(self, event_type, **fields):
         with self._cond:

@@ -11,7 +11,7 @@
 #
 
 from .backend import create_backend
-# FIX (ngoài TODO): daemon/proxy.py đã bỏ (proxy dùng TCP của hệ điều hành, A1 không dùng)
+# FIX: removed daemon/proxy.py (unused OS TCP proxy)
 from .streaprous import StreapRous
 from .response import Response
 from .request import Request

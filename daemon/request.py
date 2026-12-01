@@ -80,8 +80,7 @@ class Request():
             if path == '/':
                 path = '/index.html'
         except Exception:
-            # FIX (ngoài TODO): trả về 3 giá trị như nhánh bình thường; bản gốc trả 2 giá trị
-            # nên prepare() (gán cho 3 biến) bị ValueError khi dòng request hỏng.
+            # FIX: return 3 values to match normal path and avoid ValueError in prepare()
             return None, None, None
 
         return method, path, version
@@ -109,7 +108,7 @@ class Request():
         """Prepares the entire request with the given parameters."""
 
         # Prepare the request line from the request header
-        # FIX (ngoài TODO): chỉ in dòng đầu; bản gốc in cả request, lộ mật khẩu và nội dung file.
+        # FIX: print request line only so passwords and file bodies are not logged
         print("[Request] prepare request {}".format(request.split("\r\n", 1)[0]))
         self.method, self.path, self.version = self.extract_request_line(request)
         print("[Request] {} path {} version {}".format(self.method, self.path, self.version))

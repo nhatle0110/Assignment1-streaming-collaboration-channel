@@ -32,7 +32,7 @@ from streaprous_socket.streaprous_raw_connection import (
 
 
 def read_request(conn_recv):
-    """FIX (ngoài TODO): read a whole HTTP request, not just one segment.
+    """FIX: read a whole HTTP request, not just one segment.
 
     The original handle_client_raw called run_conn_recv once, but a browser sends a
     request with a body (a file upload) in many TCP segments. Read until the blank

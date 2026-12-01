@@ -96,7 +96,7 @@ cert/                   server_public.pem, given to the clients (created at firs
 
 `CollabNet/` started as an exact copy of `CO3094_streaprous/`. Rules we kept:
 original files are changed only at their TODOs (marked `TODO (DONE)`); a change
-outside a TODO is made only when needed and marked `FIX (ngoài TODO)` with the
+outside a TODO is made only when needed and marked `FIX` with the
 reason; code that A1 never runs is deleted (listed below, not marked in the code);
 line endings are unchanged, so `diff --strip-trailing-cr` against the original
 shows exactly these edits.

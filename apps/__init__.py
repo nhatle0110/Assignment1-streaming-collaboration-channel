@@ -10,5 +10,5 @@
 # while attending the course
 #
 
-# FIX (ngoài TODO): sampleapp.py được thay bằng chatapp.py (ứng dụng chat của A1)
+# FIX: replaced sampleapp.py with chatapp.py
 from .chatapp import create_chatapp

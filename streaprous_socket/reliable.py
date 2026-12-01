@@ -145,7 +145,7 @@ class ReliableConnection:
         self.estimated_rtt = None
         self.dev_rtt = 0.0
         self.timeout = INITIAL_TIMEOUT
-        self.sent = self.resent = 0     # DATA packets, for the network panel
+        self.sent = self.resent = 0     # DATA packet counters
         self._transmissions = 0
         self._queues = {}               # stream -> deque of (offset, data, fin) to send
         self._sources = {}              # stream -> iterator of (offset, data, fin), a file
@@ -180,27 +180,6 @@ class ReliableConnection:
         self._queues.pop(stream_id, None)
         self._sources.pop(stream_id, None)
 
-    def _next_segment(self):
-        """The next new segment: queued bytes, else the next block of a file, from the
-        lowest stream first (control 0, chat 1, then files), or None."""
-        for stream_id in sorted(self._queues.keys() | self._sources.keys()):
-            if self._queues.get(stream_id):
-                offset, data, fin = self._queues[stream_id].popleft()
-            elif stream_id in self._sources:
-                offset, data, fin = next(self._sources[stream_id], (None, None, None))
-                if data is None:
-                    del self._sources[stream_id]
-                    continue
-            else:
-                continue
-            self.next_seq += 1
-            return Segment(self.next_seq - 1, stream_id, offset, data, fin)
-        return None
-
-    def attach_source(self, stream_id, segments):
-        """Send a file from an iterator of (offset, data, fin), read only as the window opens."""
-        self._sources[stream_id] = segments
-
     def queued_segments(self, stream_id):
         return len(self._queues.get(stream_id, ()))
 
@@ -213,18 +192,6 @@ class ReliableConnection:
                 or any(s.stream_id == stream_id for s in self.in_flight.values()))
 
     # ---- receiving ----
-
-    def receive_window(self):
-        """The rwnd we advertise: free receive buffer, in segments (flow control)."""
-        free = (RCV_BUFFER - self._buffered_bytes()) // SEGMENT_SIZE
-        return max(0, min(self.rwnd_limit, free))
-
-    def _window_open(self):
-        """May a NEW packet be sent? All three windows must allow it."""
-        send_base = min(self.in_flight, default=self.next_seq)
-        allowed = min(int(self.cubic.cwnd), self.peer_rwnd)   # congestion, flow control
-        return (len(self.in_flight) < max(1, allowed)          # rwnd = 0: still probe with 1
-                and self.next_seq < send_base + WINDOW)        # Selective Repeat window
 
     def on_packet(self, ptype, seq, flags, payload, now):
         """Feed a decrypted DATA or ACK packet."""
