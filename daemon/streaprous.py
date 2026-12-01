@@ -18,7 +18,6 @@ This module provides a StreapRous object to deploy RESTful url web app with rout
 """
 
 from .backend import create_backend
-import asyncio
 import inspect
 
 class StreapRous:

@@ -1,8 +1,14 @@
 """
-daemon.sessions  [Owner: TV4 - Member 4]
+daemon.sessions
+~~~~~~~~~~~~~~~
 
-Server-side Session state and thread-safe SessionTable (max 256 sessions).
-Cross-thread work is posted via session.post() to avoid cross-session locks.
+The server's connection table, the CCP counterpart of `connections` in
+streaprous_raw_connection: one Session per client, found by connection_id and
+valid only for the (ip, port) that did the handshake.
+
+Each Session belongs to one thread (see daemon.ccpserver). Only that thread
+touches session.reliable and session.streams; other threads hand it work
+through session.inbox.
 """
 import queue
 import secrets

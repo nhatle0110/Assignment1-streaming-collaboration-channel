@@ -24,7 +24,6 @@ import socket
 import struct
 import threading
 import queue
-import time
 
 # Global structure for packet dispatcher
 # The multi connections are managed by client_key map to queue.Queue
@@ -39,7 +38,6 @@ _current_raw_socket = None
 _SYN_KEY = ("SYN", None)
 
 def _packet_dispatcher(s, listen_port):
-    global _packet_dispatcher_running
     s.settimeout(0.2)                      # lets the loop notice a stop request
     while _packet_dispatcher_running:
         try:
@@ -110,18 +108,6 @@ def start_packet_dispatcher(s: socket.socket, listen_port: int):
         )
         _packet_dispatcher_thread.start()
         print(f"[Sock_dispatcher] Start dispatching packet for port {listen_port}")
-
-
-def stop_packet_dispatcher():
-    """Stop the running packet.
-
-    Args: None
-    """
-    global _packet_dispatcher_running, _packet_dispatcher_thread
-    with _packet_dispatcher_lock:
-        _packet_dispatcher_running = False
-    if _packet_dispatcher_thread:
-        _packet_dispatcher_thread.join(timeout=2)
 
 
 def get_packet_queue(client_key):

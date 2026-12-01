@@ -1,5 +1,6 @@
 """
-streaprous_socket.crypto [D.Nhat]
+streaprous_socket.crypto
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 The security layer of CCP, built like the course's "t-tls" (Kurose & Ross, chapter 8).
 
@@ -37,12 +38,13 @@ MASTER_SECRET_SIZE = 32
 RSA_BITS = 2048
 IV_SIZE = 16
 MAC_SIZE = 32
-HELLO_SIZE = NONCE_SIZE + RSA_BITS // 8
-HELLO_ACK_SIZE = NONCE_SIZE + MAC_SIZE
+HELLO_SIZE = NONCE_SIZE + RSA_BITS // 8          # Rc || K+(MS)
+HELLO_ACK_SIZE = NONCE_SIZE + MAC_SIZE           # Rs || finished tag
 _OAEP = OAEP(mgf=MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
 class CryptoError(Exception):
-    """Bad MAC, invalid padding, or replayed packet."""
+    """A packet whose MAC does not verify: forged, corrupted or not for this session."""
+
 
 # ---- server key pair (files in cert/) ----
 def create_server_key(private_path, public_path):
@@ -72,7 +74,7 @@ def open_master_secret(private_key, encrypted):
     """Server side: K-(K+(MS)) = MS. Raises ValueError for anything not made with our key."""
     return private_key.decrypt(encrypted, _OAEP)
 
-@dataclass
+@dataclass(frozen=True)
 class SessionKeys:
     send_key: bytes
     send_mac: bytes

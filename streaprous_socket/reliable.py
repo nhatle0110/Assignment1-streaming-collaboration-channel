@@ -1,10 +1,53 @@
 """
-streaprous_socket.reliable  [Shared by 4 members]
+streaprous_socket.reliable
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-- TV1 (Le Minh Nhat): Reliability sender, RTT/TimeoutInterval (3.5.3), Karn, fast retransmit
-- TV2 (Minh Quoc):    Congestion control - Slow Start & TCP CUBIC (3.7, RFC 8312)
-- TV3 (Vo Minh Tri):  Reliability receiver, ACK, multi-stream scheduling (3.4.4, 3.8)
-- TV4 (Member 4):     Flow control - rwnd from RcvBuffer & 3-window check (3.5.5)
+Reliable, ordered streams over UDP: one ReliableConnection per CCP connection.
+Course references are to Kurose & Ross, chapter 3.
+
+Reliability: Selective Repeat (3.4.4)
+    Every DATA packet gets the next sequence number. The receiver accepts packets
+    in its window [rcv_base, rcv_base + N - 1] and ACKs each one individually.
+    An ACK packet reports the whole receive window: rcv_base (every packet before
+    it has arrived, like TCP's cumulative ACK) and ACK(n) for each packet received
+    above it. So a lost ACK packet does no harm: the next one repeats it all.
+    The sender has a timer per packet and resends only the packets that are
+    missing, with the SAME sequence number. Like TCP fast retransmit (3.5.4), a
+    packet is also resent early once 3 packets sent after it have been ACKed.
+    After MAX_RETRIES resends of one packet the connection has failed.
+
+Timeout (3.5.3)
+    EstimatedRTT = 0.875 EstimatedRTT + 0.125 SampleRTT
+    DevRTT       = 0.75 DevRTT + 0.25 |SampleRTT - EstimatedRTT|
+    TimeoutInterval = EstimatedRTT + 4 DevRTT. After a timeout the interval is
+    doubled; as soon as an ACK acknowledges new data it is computed again from
+    EstimatedRTT and DevRTT. Samples come only from packets sent once (Karn): a
+    resent packet keeps its sequence number, so its ACK could belong to either
+    transmission.
+
+Flow control (3.5.5) and the windows
+    Each ACK carries rwnd = the free space of the receive buffer, in segments:
+      rwnd = (RcvBuffer - bytes waiting for a gap) / segment size
+    (the bytes waiting are those the streams hold until a missing segment
+    arrives; the server's relay lowers rwnd further while a receiver is behind).
+    The sender sends a new packet only while
+      packets in flight (sent, not ACKed) < min(cwnd, rwnd)   flow + congestion control
+      and its seq < send_base + N                             Selective Repeat window
+    With rwnd = 0 it still keeps one packet in flight, so it learns when the
+    window opens again.
+
+Congestion control (3.7): slow start, then TCP CUBIC
+    cwnd + 1 per ACK while cwnd < ssthresh (doubles every RTT). Then cwnd grows
+    towards W(t) = C (t - K)^3 + Wmax, where Wmax is the cwnd at the last loss
+    and K the time at which the curve is back at Wmax, but never slower than
+    AIMD's additive increase (+1 packet per RTT, i.e. +1/cwnd per ACK). Fast
+    retransmit: Wmax = cwnd, cwnd = ssthresh = 0.7 cwnd. Timeout: cwnd = 1,
+    slow start again.
+
+Streams (as in QUIC, 3.8)
+    A DATA packet carries (stream_id, offset). It is handed to its stream as soon
+    as it arrives, in any order; each stream puts its own bytes back in order.
+    So a lost chat packet never delays a file and the other way round.
 """
 from collections import deque
 from dataclasses import dataclass
@@ -12,21 +55,18 @@ from dataclasses import dataclass
 from .wire import (FIN, RCV_BUFFER, SEGMENT_SIZE, PacketType, decode_ack,
                    decode_data, encode_ack, encode_data)
 
-# ---- Constants ----
-WINDOW = RCV_BUFFER // SEGMENT_SIZE     # TV4: N = 64 segments
-MAX_RETRIES = 8                         # TV1
-FAST_RETRANSMIT = 3                     # TV1: 3 later ACKs -> resend early
-INITIAL_TIMEOUT = 1.0                   # TV1: TimeoutInterval initial (3.5.3)
-MIN_TIMEOUT = 0.2                       # TV1
-MAX_TIMEOUT = 4.0                       # TV1
-CUBIC_C = 0.4                           # TV2: RFC 8312 (cited in Kurose p. 272)
-CUBIC_BETA = 0.7                        # TV2: RFC 8312
+WINDOW = RCV_BUFFER // SEGMENT_SIZE   # N = 64: Selective Repeat window, the largest rwnd
+MAX_RETRIES = 8
+FAST_RETRANSMIT = 3        # ACKs of later packets that make a packet "lost"
+INITIAL_TIMEOUT = 1.0
+MIN_TIMEOUT = 0.2
+MAX_TIMEOUT = 4.0
+CUBIC_C = 0.4              # C and beta: the values of RFC 8312, which the textbook cites
+CUBIC_BETA = 0.7
 
-
-# ---- TV1: Data structures ----
 
 class ConnectionFailed(ConnectionError):
-    """Raised when one packet exceeds MAX_RETRIES resends."""
+    """One packet was resent MAX_RETRIES times without an ACK."""
 
 
 @dataclass
@@ -45,31 +85,29 @@ class Segment:
     data: bytes
     fin: bool
     sent_at: float = 0.0
-    sent_order: int = 0
+    sent_order: int = 0     # position among all transmissions (a burst shares one sent_at)
     retries: int = 0
-    later_acks: int = 0
+    later_acks: int = 0     # ACKs of packets sent after this one (fast retransmit)
 
-
-# ---- TV2: Congestion control (Slow Start + TCP CUBIC) ----
 
 class Cubic:
-    """Congestion window (cwnd) in packets."""
+    """The congestion window, in packets."""
 
     def __init__(self):
         self.cwnd = 1.0
         self.ssthresh = WINDOW
         self.w_max = WINDOW
-        self.epoch = None       # start of CUBIC curve; None during slow start
+        self.epoch = None       # start of the current CUBIC curve; None in slow start
         self.k = 0.0
 
     def on_ack(self, now):
         if self.cwnd < self.ssthresh:
             self.cwnd += 1                                  # slow start
         else:
-            if self.epoch is None:                          # slow start ended
+            if self.epoch is None:                          # slow start just ended
                 self._start_curve(now)
             target = CUBIC_C * (now - self.epoch - self.k) ** 3 + self.w_max
-            # Cap growth at +50% per RTT (RFC 9438), also after an idle pause.
+            # At most +50 % per RTT (RFC 9438), also after a long pause without ACKs.
             target = min(target, 1.5 * self.cwnd)
             self.cwnd += max(target - self.cwnd, 1.0) / self.cwnd     # at least AIMD
         self.cwnd = min(self.cwnd, WINDOW)
@@ -91,10 +129,8 @@ class Cubic:
         self.epoch = None
 
 
-# ---- Shared transport state machine ----
-
 class ReliableConnection:
-    """Selective Repeat + RTT/Timeout + Flow Control + CUBIC + Streams."""
+    """Both directions of one connection. Not thread-safe: one thread uses it."""
 
     def __init__(self, on_stream_data, buffered_bytes):
         self._deliver = on_stream_data
@@ -121,7 +157,7 @@ class ReliableConnection:
         self._ack_due = False           # DATA arrived since our last ACK
         self.rwnd_limit = WINDOW        # upper bound of our rwnd; the server's relay lowers it
 
-    # ---- TV3: Stream queues ----
+    # ---- what the application sends ----
 
     def send_stream(self, stream_id, data):
         """Append bytes to a stream, cut into segments."""
@@ -136,8 +172,11 @@ class ReliableConnection:
         """Queue a segment at a given offset (the server relaying a file)."""
         self._queues.setdefault(stream_id, deque()).append((offset, data, fin))
 
+    def attach_source(self, stream_id, segments):
+        """Send a file from an iterator of (offset, data, fin), read only as the window opens."""
+        self._sources[stream_id] = segments
+
     def cancel_stream(self, stream_id):
-        """Drop what is still queued for a stream and its file source."""
         self._queues.pop(stream_id, None)
         self._sources.pop(stream_id, None)
 
@@ -158,8 +197,6 @@ class ReliableConnection:
             return Segment(self.next_seq - 1, stream_id, offset, data, fin)
         return None
 
-    # ---- TV4: Flow control & lazy file source helpers ----
-
     def attach_source(self, stream_id, segments):
         """Send a file from an iterator of (offset, data, fin), read only as the window opens."""
         self._sources[stream_id] = segments
@@ -175,6 +212,8 @@ class ReliableConnection:
         return (bool(self._queues.get(stream_id)) or stream_id in self._sources
                 or any(s.stream_id == stream_id for s in self.in_flight.values()))
 
+    # ---- receiving ----
+
     def receive_window(self):
         """The rwnd we advertise: free receive buffer, in segments (flow control)."""
         free = (RCV_BUFFER - self._buffered_bytes()) // SEGMENT_SIZE
@@ -186,8 +225,6 @@ class ReliableConnection:
         allowed = min(int(self.cubic.cwnd), self.peer_rwnd)   # congestion, flow control
         return (len(self.in_flight) < max(1, allowed)          # rwnd = 0: still probe with 1
                 and self.next_seq < send_base + WINDOW)        # Selective Repeat window
-
-    # ---- TV3: Receiving DATA / dispatching ACK ----
 
     def on_packet(self, ptype, seq, flags, payload, now):
         """Feed a decrypted DATA or ACK packet."""
@@ -205,26 +242,46 @@ class ReliableConnection:
             self.rcv_base += 1
         self._deliver(*decode_data(payload), bool(flags & FIN))
 
-    # ---- TV1 (+ TV2 cwnd / TV4 peer_rwnd): Processing ACKs & RTT ----
-
     def _on_ack(self, rwnd, rcv_base, seqs, now):
-        self.peer_rwnd = rwnd 
-        # TODO (TV1): remove ACKed segments from in_flight, Karn sample_rtt, _reset_timeout,
-        #             increment later_acks and collect lost (>= FAST_RETRANSMIT)
-        # TODO (TV2): call self.cubic.on_ack(now) and _congestion_event(lost, now, timeout=False)
+        self.peer_rwnd = rwnd                       # flow control: the peer's free buffer
+        acked = [seq for seq in self.in_flight if seq < rcv_base] + list(seqs)
+        for seq in acked:
+            segment = self.in_flight.pop(seq, None)   # reliability: no resend for this one
+            if segment is None:
+                continue                            # ACKed before
+            if segment.retries == 0:                # timeout: Karn's rule
+                self._sample_rtt(now - segment.sent_at)
+            self._reset_timeout()
+            self._acked_bytes[segment.stream_id] = self.acked_bytes(segment.stream_id) + len(segment.data)
+            self.cubic.on_ack(now)                  # congestion control: grow cwnd
+            for other in self.in_flight.values():   # fast retransmit: count later ACKs
+                if other.sent_order < segment.sent_order:
+                    other.later_acks += 1
+        lost = [s for s in self.in_flight.values()
+                if s.later_acks >= FAST_RETRANSMIT and s not in self._lost]
+        if lost:
+            self._lost += lost                      # resent at the next poll
+            self._congestion_event(lost, now, timeout=False)
 
     def _sample_rtt(self, sample):
-        # TODO (TV1): EstimatedRTT = 0.875*Est + 0.125*Sample; DevRTT = 0.75*Dev + 0.25*|Sample-Est|
-        raise NotImplementedError
+        if self.estimated_rtt is None:
+            self.estimated_rtt, self.dev_rtt = sample, sample / 2
+        else:
+            self.dev_rtt = 0.75 * self.dev_rtt + 0.25 * abs(sample - self.estimated_rtt)
+            self.estimated_rtt = 0.875 * self.estimated_rtt + 0.125 * sample
 
     def _reset_timeout(self):
-        # TODO (TV1): TimeoutInterval = clamp(EstimatedRTT + 4*DevRTT, MIN_TIMEOUT, MAX_TIMEOUT)
-        raise NotImplementedError
+        """New data was ACKed: back from the doubled interval to EstimatedRTT + 4 DevRTT."""
+        if self.estimated_rtt is not None:
+            self.timeout = min(MAX_TIMEOUT, max(MIN_TIMEOUT, self.estimated_rtt + 4 * self.dev_rtt))
 
-    # ---- TV2: Congestion event (cut once per loss burst) ----
+    def receive_window(self):
+        """The rwnd we advertise: free receive buffer, in segments (flow control)."""
+        free = (RCV_BUFFER - self._buffered_bytes()) // SEGMENT_SIZE
+        return max(0, min(self.rwnd_limit, free))
 
     def _congestion_event(self, lost, now, timeout):
-        """Cut cwnd once per loss burst; ignore packets sent before the last cut."""
+        """Cut cwnd once per loss event: not again for packets sent before the last cut."""
         if max(s.seq for s in lost) < self._recovery_seq:
             return
         self._recovery_seq = self.next_seq
@@ -233,11 +290,26 @@ class ReliableConnection:
         else:
             self.cubic.on_fast_retransmit(now)
 
-    # ---- Poll loop (TV1 resends, TV4 new data, TV3 ACKs) & transmit (TV1) ----
+    # ---- sending ----
 
     def poll(self, now):
+        """Packets to send now: resends, new DATA (lowest stream first), then ACKs.
+        Raises ConnectionFailed when a packet has been resent MAX_RETRIES times."""
         out = []
-        # TODO (TV1): check expired -> double timeout, call _congestion_event(timeout=True), resend lost+expired
+        expired = [s for s in self.in_flight.values()
+                   if now - s.sent_at >= self.timeout and s not in self._lost]
+        if expired:
+            self.timeout = min(MAX_TIMEOUT, self.timeout * 2)
+            self._congestion_event(expired, now, timeout=True)
+        lost = [s for s in self._lost if s.seq in self.in_flight]   # not ACKed meanwhile
+        for segment in lost + expired:
+            if segment.retries == MAX_RETRIES:
+                raise ConnectionFailed("no ACK after %d resends" % MAX_RETRIES)
+            segment.retries += 1
+            self.resent += 1
+            out.append(self._transmit(segment, now))
+        self._lost = []
+
         while self._window_open():
             segment = self._next_segment()
             if segment is None:
@@ -245,9 +317,40 @@ class ReliableConnection:
             self.in_flight[segment.seq] = segment
             self.sent += 1
             out.append(self._transmit(segment, now))
-        # TODO (TV3): if _ack_due, emit ACK(receive_window(), rcv_base, sorted(_received))
+
+        if self._ack_due:
+            self._ack_due = False
+            out.append(Outgoing(PacketType.ACK, 0,
+                                encode_ack(self.receive_window(), self.rcv_base, sorted(self._received))))
         return out
 
+    def _window_open(self):
+        """May a NEW packet be sent? All three windows must allow it."""
+        send_base = min(self.in_flight, default=self.next_seq)
+        allowed = min(int(self.cubic.cwnd), self.peer_rwnd)   # congestion, flow control
+        return (len(self.in_flight) < max(1, allowed)          # rwnd = 0: still probe with 1
+                and self.next_seq < send_base + WINDOW)        # Selective Repeat window
+
+    def _next_segment(self):
+        """The next new segment: queued bytes, else the next block of a file, from the
+        lowest stream first (control 0, chat 1, then files), or None."""
+        for stream_id in sorted(self._queues.keys() | self._sources.keys()):
+            if self._queues.get(stream_id):
+                offset, data, fin = self._queues[stream_id].popleft()
+            elif stream_id in self._sources:
+                offset, data, fin = next(self._sources[stream_id], (None, None, None))
+                if data is None:
+                    del self._sources[stream_id]
+                    continue
+            else:
+                continue
+            self.next_seq += 1
+            return Segment(self.next_seq - 1, stream_id, offset, data, fin)
+        return None
+
     def _transmit(self, segment, now):
-        # TODO (TV1): stamp sent_at, sent_order, reset later_acks, return Outgoing(DATA)
-        raise NotImplementedError
+        self._transmissions += 1
+        segment.sent_at, segment.sent_order, segment.later_acks = now, self._transmissions, 0
+        return Outgoing(PacketType.DATA, segment.seq,
+                        encode_data(segment.stream_id, segment.offset, segment.data),
+                        FIN if segment.fin else 0)

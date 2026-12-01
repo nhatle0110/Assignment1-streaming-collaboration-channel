@@ -159,20 +159,28 @@ class Response():
         print("[Response] Processing main_type={} sub_type={}".format(main_type,sub_type))
         if main_type == 'text':
             self.headers['Content-Type']='text/{}'.format(sub_type)
-            if sub_type == 'plain' or sub_type == 'css':
-                base_dir = BASE_DIR+"static/"
-            elif sub_type == 'html':
+            if sub_type == 'html':
                 base_dir = BASE_DIR+"www/"
             else:
-                handle_text_other(sub_type)
+                # TODO (DONE): plain, css, javascript, csv, xml, ... are static objects
+                # (bản gốc gọi handle_text_other, một hàm không tồn tại)
+                base_dir = BASE_DIR+"static/"
         elif main_type == 'image':
             base_dir = BASE_DIR+"static/"
             self.headers['Content-Type']='image/{}'.format(sub_type)
+        elif mime_type == 'application/javascript':
+            # TODO (DONE): Python < 3.12 names .js application/javascript; it is a static object too
+            base_dir = BASE_DIR+"static/"
+            self.headers['Content-Type']=mime_type
         elif main_type == 'application':
             base_dir = BASE_DIR+"apps/"
             self.headers['Content-Type']='application/{}'.format(sub_type)
+        elif main_type in ('video', 'audio'):
+            # TODO (DONE): video/mp4, video/mpeg, audio/... are static objects
+            base_dir = BASE_DIR+"static/"
+            self.headers['Content-Type']=mime_type
         #
-        #  TODO: process other mime_type
+        #  TODO (DONE): process other mime_type
         #        application/xml       
         #        application/zip
         #        ...
@@ -203,9 +211,13 @@ class Response():
 
         print("[Response] Serving the object at location {}".format(filepath))
             #
-            #  TODO: implement the step of fetch the object file
+            #  TODO (DONE): implement the step of fetch the object file
             #        store in the return value of content
             #
+        # A path such as /../../etc/passwd must not leave base_dir.
+        if not os.path.realpath(filepath).startswith(os.path.realpath(base_dir) + os.sep):
+            print("[Response] build_content refused {}".format(filepath))
+            return -1, b""
         try:
             with open(filepath, "rb") as f:
                content = f.read()
@@ -269,7 +281,7 @@ class Response():
             ).encode('utf-8')
 
 
-    def build_response(self, request, envelop_content=None):
+    def build_response(self, request):
         """
         Builds a full HTTP response including headers and content based on the request.
 
@@ -293,11 +305,13 @@ class Response():
             base_dir = self.prepare_content_type(mime_type = 'text/css')
         elif mime_type == 'application/json' or mime_type == 'application/octet-stream':
             base_dir = self.prepare_content_type(mime_type = 'application/json')
-            envelop_content = ""
 
         #
-        # TODO: add support objects
+        # TODO (DONE): add support objects (javascript, images, text, video, ...)
         #
+        elif mime_type.split('/', 1)[0] in ('text', 'image', 'video', 'audio') \
+                or mime_type == 'application/javascript':
+            base_dir = self.prepare_content_type(mime_type = mime_type)
         else:
             return self.build_notfound()
 

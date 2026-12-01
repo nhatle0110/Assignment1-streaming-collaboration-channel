@@ -19,6 +19,7 @@ Based on raw_connection_server.py implementation.
 Provides connection management, send/receive functionality using raw sockets.
 """
 
+import itertools
 import socket
 import struct
 import sys
@@ -26,15 +27,18 @@ import threading
 import time
 import queue
 from collections import namedtuple
-import netifaces
+# FIX (ngoài TODO): netifaces is optional (get_interface_ip already has a
+# fallback); wrapping the import lets UDP server & tests run without it.
+try:
+    import netifaces
+except ImportError:
+    netifaces = None
 
 # Import streaprout packet dispatcher functions
 from .streaprous_packet_dispatcher import (
     start_packet_dispatcher,
-    stop_packet_dispatcher,
     get_packet_queue,
     remove_packet_queue,
-    _packet_dispatcher_lock,
     _SYN_KEY,
 )
 
@@ -66,62 +70,12 @@ handshake_lock = threading.Lock()
 handshake_in_progress = {}
 
 
-# Default raw port listener
-DEFAULT_LISTEN_IP = "0.0.0.0"
-DEFAULT_LISTEN_PORT = 22239
-DEFAULT_INTERFACE_NAME = "lo0"
-
-def register_keep_port_alive(listen_ip="0.0.0.0", listen_port=22239, retry_interval=10):
-    """
-    Periodically register and maintain TCP port.
-    Retry registration whenever binding/listening fails.
-    Never accept incoming connections.
-    
-    Args:
-        listen_ip: IP address to bind to (default: "0.0.0.0")
-        listen_port: Port to bind to (default: 22239)
-        retry_interval: Seconds to wait before retrying after failure (default: 10)
-    
-    Returns:
-        threading.Thread: The background thread running the port keep-alive
-    """
-    def _keep_alive():
-        print(f"[Streap_raw]  Start port keep-alive thread for {listen_ip}:{listen_port}")
-        attempt = 0
-        while True:
-            attempt += 1
-            standard_sock = None
-
-            try:
-                print(f"[Streap_raw] register_keep_port_alive: Attempt #{attempt} - Create socket...")
-                standard_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                standard_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-
-                print(f"[Streap_raw] register_keep_port_alive: Bind to {listen_ip}:{listen_port}...")
-                standard_sock.bind((listen_ip, listen_port))
-                
-                print(f"[Streap_raw] register_keep_port_alive: Listen on port {listen_port}...")
-                standard_sock.listen(0)  # No backlog, we won't accept connections
-                print(f"[Streap_raw] register_keep_port_alive: Done port {listen_port} registration.")
-
-                # Keep socket alive until an error occurs.
-                while True:
-                    time.sleep(3600)
-            except Exception as e:
-                print(f"[Streap_raw] register_keep_port_alive: Fail port registration with error {e}")
-            finally:
-                if standard_sock:
-                    print(f"[Streap_raw] register_keep_port_alive: Close socket...")
-                    standard_sock.close()
-
-            print(f"[Streap_raw] register_keep_port_alive: Retry port registration in {retry_interval}s... (attempt #{attempt + 1})")
-            time.sleep(retry_interval)
-    
-    print(f"[Streap_raw] register_keep_port_alive: Starting background thread for port {listen_port}")
-    thread = threading.Thread(target=_keep_alive, daemon=True, name=f"port-keep-alive-{listen_port}")
-    thread.start()
-    print(f"[Streap_raw] register_keep_port_alive: Thread started (name={thread.name})")
-    return thread
+# Sending side of run_conn_send: Go-Back-N (FIX F4, see run_conn_send)
+TCP_MSS = 1200            # 1200 + 40 header bytes fit a 1280-byte MTU, so no IP fragmentation
+SEND_WINDOW = 8           # segments in flight before waiting for an ACK
+SEND_TIMEOUT = 0.5        # seconds without a new ACK before the window is sent again
+MAX_SEND_TIMEOUTS = 8     # timeouts in a row before giving up on the peer
+_ip_identification = itertools.count(1)
 
 
 def checksum(msg):
@@ -198,12 +152,15 @@ def build_ip_header(src_ip, dest_ip, protocol, payload_len):
     tos = 0
     total_len = 20 + payload_len  # IP header + payload
 
-    # TODO: We draft with no-fragment package
+    # TODO (DONE): We draft with no-fragment package
     #       Full implementation must include fragment
     #       handling function
-    identification = 0x1234
+    # Fragmentation is avoided instead of handled: run_conn_send never sends more
+    # than TCP_MSS bytes per segment. Don't Fragment is set and every datagram gets
+    # its own identification.
+    identification = next(_ip_identification) & 0xFFFF
     flags_fragment = 0x4000
-    flags_offset = 0 
+    flags_offset = flags_fragment
     ttl = 64
     draft_checksum = 0
     
@@ -227,7 +184,7 @@ def build_ip_header(src_ip, dest_ip, protocol, payload_len):
     return ip_header
 
 
-def send_tcp_data_segment(s, src_ip, dest_ip, src_port, dst_port, seq, ack_seq, payload):
+def send_tcp_data_segment(s, src_ip, dest_ip, src_port, dst_port, seq, ack_seq, payload, flags=0x18):
     """Assembles and transmits a single TCP segment containing data payload.
 
     Args:
@@ -240,13 +197,14 @@ def send_tcp_data_segment(s, src_ip, dest_ip, src_port, dst_port, seq, ack_seq, 
          syn          SYN flag
          ack          ACK flag
          payload      Payload
+         flags        TCP flags: PSH + ACK (0x18) on the last segment, ACK (0x10) before it
 
     """
 
-    # TODO: Hardcode for fast data pushing
+    # TODO (DONE): Hardcode for fast data pushing
     #       The setting PSH + ACK
     #       need to modify in full schema
-    flags = 0x18
+    # flags is a parameter now (default PSH + ACK); run_conn_send sets PSH on the last segment only.
     offset_res = (5 << 4) + 0
     window = 5840
     urg_ptr = 0
@@ -287,22 +245,6 @@ def send_tcp_data_segment(s, src_ip, dest_ip, src_port, dst_port, seq, ack_seq, 
     return len(payload)
 
 
-def clean_expired_connections(timeout=60):
-    """Background thread to clean up stale or timed-out connections.
-
-    Args:
-         timeout Time expiration for clean-up working
-    """
-    while True:
-        time.sleep(10)
-        now = time.time()
-        with connections_lock:
-            expired = [k for k, session in connections.items() if now - session.last_activity > timeout]
-            for k in expired:
-                print(f"[Streap_raw] clean_expired_connections: Session [{k[0]}:{k[1]}] Connection timed out ({timeout}s inactivity). Remove connection.")
-                del connections[k]
-
-
 def create_raw_socket() -> socket.socket:
     """
     Create a raw socket for TCP protocol. The raw socket requires root privileges.
@@ -315,10 +257,14 @@ def create_raw_socket() -> socket.socket:
         sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_HDRINCL, 1)
 
-        # TODO: port listener need to be post-procesed later
+        # TODO (DONE): port listener need to be post-procesed later
         #       raw_socket ignore the transport protocol deatails
+        # The raw socket sees every TCP segment of the host; the packet dispatcher is the
+        # post-processing (it keeps only the listen port and queues per connection).
+        # A larger receive buffer keeps a burst of segments (a file upload) from being dropped.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
 
-        print(f"[Streap_raw] Create raw socket binding for 0.0.0.0 listening")
+        print("[Streap_raw] Create raw socket binding for 0.0.0.0 listening")
         return sock
     except PermissionError:
         print("Error: Root privileges required (sudo).")
@@ -403,7 +349,7 @@ def accept(s: socket.socket, listen_ip: str, listen_port: int, interface_name: s
             syn_q = get_packet_queue(_SYN_KEY)
             try:
                 packet, addr = syn_q.get(timeout=1.0)
-                print(f"[Streap_raw] accept: Got packet from SYN queue")
+                print("[Streap_raw] accept: Got packet from SYN queue")
             except queue.Empty:
                 continue
 
@@ -723,7 +669,17 @@ def run_conn_recv(s: socket.socket, conn_info: conn_struct) -> bytes:
                 # Dynamically look up header length to bypass any incoming TCP Options
                 tcp_header_len = ((tcp_packet[12] >> 4) & 0x0F) * 4
                 app_payload = tcp_packet[tcp_header_len:]
-                
+
+                if len(app_payload) > 0 and pkt_seq != session.client_seq:
+                    # FIX (ngoài TODO): a duplicate or out-of-order segment. The original code
+                    # returned it as if it were the next bytes, which corrupts an upload.
+                    # As a Go-Back-N receiver: deliver nothing, ACK the byte we expect.
+                    ack_packet = build_tcp_packet(session.server_ip, client_ip, listen_port, client_port,
+                                                  seq=session.server_seq, ack_seq=session.client_seq, ack=1)
+                    ip_header = build_ip_header(session.server_ip, client_ip, socket.IPPROTO_TCP, len(ack_packet))
+                    s.sendto(ip_header + ack_packet, (client_ip, 0))
+                    continue
+
                 if len(app_payload) > 0:
                     print(f"[Streap_raw] Received {len(app_payload)} bytes of data from {client_ip}:{client_port}")
                     print(f"[Streap_raw] Received payload: {app_payload[:100]}...")
@@ -770,14 +726,21 @@ def run_conn_recv(s: socket.socket, conn_info: conn_struct) -> bytes:
 def run_conn_send(s: socket.socket, conn_info: conn_struct, payload: bytes) -> int:
     """
     Send data on an established connection using raw sockets.
-    
+
+    FIX (ngoài TODO): the original sent the whole payload as ONE segment and never
+    resent it, so a reply larger than the MTU was fragmented and a lost segment was
+    lost for good. Now it is Go-Back-N: segments of at most TCP_MSS bytes, up to
+    SEND_WINDOW in flight, cumulative ACKs (read from this connection's dispatcher
+    queue) slide the window, and after SEND_TIMEOUT without a new ACK everything
+    from the oldest unACKed byte is sent again.
+
     Args:
         s: Raw socket
         conn_info: conn_struct tuple for the connection
         payload: Bytes payload to send
-    
+
     Returns:
-        int: Number of bytes sent, or -1 on error
+        int: Number of bytes sent and acknowledged, or -1 on error
     """
     client_ip = conn_info.client_ip
     client_port = conn_info.client_port
@@ -791,23 +754,52 @@ def run_conn_send(s: socket.socket, conn_info: conn_struct, payload: bytes) -> i
             return -1
         session = connections[client_key]
     
+    packet_queue = get_packet_queue(client_key)
+    base = session.server_seq           # sequence number of payload[0]
+    end = base + len(payload)
+    acked = next_seq = base
+    timeouts = 0
+
     try:
-        bytes_sent = send_tcp_data_segment(
-            s, listen_ip, client_ip, listen_port, client_port,
-            seq=session.server_seq, ack_seq=session.client_seq, payload=payload
-        )
-        
-        print(f"[Streap_raw] run_conn_send Sent {bytes_sent} bytes to {client_ip}:{client_port}")
-        
+        while acked < end:
+            # Fill the window
+            while next_seq < end and next_seq - acked < SEND_WINDOW * TCP_MSS:
+                chunk = payload[next_seq - base:next_seq - base + TCP_MSS]
+                send_tcp_data_segment(
+                    s, listen_ip, client_ip, listen_port, client_port,
+                    seq=next_seq, ack_seq=session.client_seq, payload=chunk,
+                    flags=0x18 if next_seq + len(chunk) == end else 0x10
+                )
+                next_seq += len(chunk)
+
+            # Wait for an ACK that moves the window
+            try:
+                packet, _ = packet_queue.get(timeout=SEND_TIMEOUT)
+            except queue.Empty:
+                timeouts += 1
+                if timeouts > MAX_SEND_TIMEOUTS:
+                    print(f"[Streap_raw] run_conn_send No ACK from {client_ip}:{client_port}, giving up")
+                    return -1
+                next_seq = acked        # Go-Back-N: resend from the oldest unACKed byte
+                continue
+            tcp_packet = packet[(packet[0] & 0x0F) * 4:]
+            pkt_ack, flags = struct.unpack('!L', tcp_packet[8:12])[0], tcp_packet[13]
+            if flags & 0x04:            # RST
+                return -1
+            if flags & 0x10 and acked < pkt_ack <= end:
+                acked, timeouts = pkt_ack, 0
+
+        print(f"[Streap_raw] run_conn_send Sent {len(payload)} bytes to {client_ip}:{client_port}")
+
         # Update sequence numbers
         with connections_lock:
             if client_key in connections:
-                connections[client_key] = session._replace(
-                    server_seq=session.server_seq + bytes_sent,
+                connections[client_key] = connections[client_key]._replace(
+                    server_seq=end,
                     last_activity=time.time()
                 )
-        
-        return bytes_sent
+
+        return len(payload)
         
     except Exception as e:
         print(f"[Streap_raw] run_conn_send Error in run_conn_send: {e}")
@@ -835,9 +827,3 @@ def close_connection(s: socket.socket, conn_info: conn_struct):
     
     # Clean up packet queue
     remove_packet_queue(client_key)
-
-
-def close_all_connections():
-    """Close all connections and clean up."""
-    with connections_lock:
-        connections.clear()

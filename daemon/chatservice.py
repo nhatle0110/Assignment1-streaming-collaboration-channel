@@ -1,8 +1,12 @@
 """
-daemon.chatservice  [Owner: TV4 - Member 4]
+daemon.chatservice
+~~~~~~~~~~~~~~~~~~
 
-Server application logic: AUTH, USER_LIST, PRESENCE, chat routing,
-file negotiation, and file relay with relay flow control (RELAY_BACKLOG).
+What each JSON message does on the server (protocol-spec §8-§11): login and
+presence, routing chat messages, negotiating and relaying files.
+
+ChatService.handle() runs on the thread of the session that sent the message,
+one message at a time in order. Replies go through server.send_message().
 """
 import json
 import threading

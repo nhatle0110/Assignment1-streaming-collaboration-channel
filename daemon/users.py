@@ -1,7 +1,13 @@
 """
-daemon.users  [Owner: TV4 - Member 4]
+daemon.users
+~~~~~~~~~~~~
 
-User account store backed by db/users.json with salted PBKDF2-SHA256 hashes.
+User accounts in db/users.json, as salted password hashes (PBKDF2-HMAC-SHA256 from
+Python's hashlib); the password itself is never stored or logged.
+
+    {"alice": {"salt": "<hex>", "hash": "<hex>"}, ...}
+
+The server only reads the file. add() and save() create accounts offline (see README).
 """
 import hashlib
 import hmac
@@ -11,7 +17,7 @@ import re
 import secrets
 
 ITERATIONS = 100_000
-USERNAME = re.compile(r"[a-z0-9_]{2,32}")   # "*" (broadcast) can never be a username
+USERNAME = re.compile(r"[a-z0-9_]{2,32}")     # "*" (broadcast) can never be a username
 
 
 def _hash(password, salt):
