@@ -118,7 +118,7 @@ class Cubic:
         self._start_curve(now)
 
     def _start_curve(self, now):
-        """Start W(t) at the current cwnd: K is when it is back at Wmax."""
+        """Start W(t) at current cwnd; K is time to reach Wmax again."""
         self.epoch = now
         self.k = (max(0.0, self.w_max - self.cwnd) / CUBIC_C) ** (1 / 3)
 
@@ -130,12 +130,7 @@ class Cubic:
 
 
 class ReliableConnection:
-    """Both directions of one connection. Not thread-safe: one thread uses it.
-
-    on_stream_data(stream_id, offset, data, fin) is called for every new DATA packet.
-    buffered_bytes() tells how many bytes the streams hold waiting for a gap.
-    poll(now) returns the packets to send now; the caller encrypts and sends them.
-    """
+    """Both directions of one connection. Not thread-safe: one thread uses it."""
 
     def __init__(self, on_stream_data, buffered_bytes):
         self._deliver = on_stream_data
@@ -185,6 +180,27 @@ class ReliableConnection:
         self._queues.pop(stream_id, None)
         self._sources.pop(stream_id, None)
 
+    def _next_segment(self):
+        """The next new segment: queued bytes, else the next block of a file, from the
+        lowest stream first (control 0, chat 1, then files), or None."""
+        for stream_id in sorted(self._queues.keys() | self._sources.keys()):
+            if self._queues.get(stream_id):
+                offset, data, fin = self._queues[stream_id].popleft()
+            elif stream_id in self._sources:
+                offset, data, fin = next(self._sources[stream_id], (None, None, None))
+                if data is None:
+                    del self._sources[stream_id]
+                    continue
+            else:
+                continue
+            self.next_seq += 1
+            return Segment(self.next_seq - 1, stream_id, offset, data, fin)
+        return None
+
+    def attach_source(self, stream_id, segments):
+        """Send a file from an iterator of (offset, data, fin), read only as the window opens."""
+        self._sources[stream_id] = segments
+
     def queued_segments(self, stream_id):
         return len(self._queues.get(stream_id, ()))
 
@@ -197,6 +213,18 @@ class ReliableConnection:
                 or any(s.stream_id == stream_id for s in self.in_flight.values()))
 
     # ---- receiving ----
+
+    def receive_window(self):
+        """The rwnd we advertise: free receive buffer, in segments (flow control)."""
+        free = (RCV_BUFFER - self._buffered_bytes()) // SEGMENT_SIZE
+        return max(0, min(self.rwnd_limit, free))
+
+    def _window_open(self):
+        """May a NEW packet be sent? All three windows must allow it."""
+        send_base = min(self.in_flight, default=self.next_seq)
+        allowed = min(int(self.cubic.cwnd), self.peer_rwnd)   # congestion, flow control
+        return (len(self.in_flight) < max(1, allowed)          # rwnd = 0: still probe with 1
+                and self.next_seq < send_base + WINDOW)        # Selective Repeat window
 
     def on_packet(self, ptype, seq, flags, payload, now):
         """Feed a decrypted DATA or ACK packet."""

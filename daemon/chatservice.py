@@ -8,6 +8,7 @@ presence, routing chat messages, negotiating and relaying files.
 ChatService.handle() runs on the thread of the session that sent the message,
 one message at a time in order. Replies go through server.send_message().
 """
+import json
 import threading
 import time
 
@@ -20,7 +21,6 @@ MAX_LOGIN_FAILURES = 5
 # File segments waiting for a slow receiver before the sender is told rwnd = 0 (~256 KB).
 RELAY_BACKLOG = 256
 
-
 def _fields(body, **types):
     """The named fields of a request; ValueError if one has the wrong type."""
     values = [body[name] for name in types]
@@ -28,19 +28,21 @@ def _fields(body, **types):
         raise ValueError("wrong field type")
     return values
 
-
 class ChatService:
     def __init__(self, server, users):
         self.server = server
         self.users = users
-        # Guards the transfer tables, and keeps USER_LIST / PRESENCE events in order.
         self._lock = threading.Lock()
-        self._transfers = {}          # file_id -> {sender, target, filename, size_bytes, sha256, stream_id}
-        self._by_stream = {}          # stream_id -> file_id
+        self._transfers = {}
+        self._by_stream = {}
         self._next_stream = FIRST_FILE_STREAM
         self._handlers = {
-            "AUTH": self._auth, "MSG": self._msg, "LOGOUT": self._logout, "FILE_OFFER": self._file_offer,
-            "FILE_RESP": self._file_resp, "FILE_COMPLETE": self._file_complete,
+            "AUTH": self._auth,
+            "MSG": self._msg,
+            "LOGOUT": self._logout,
+            "FILE_OFFER": self._file_offer,
+            "FILE_RESP": self._file_resp,
+            "FILE_COMPLETE": self._file_complete
         }
 
     def handle(self, session, frame):
@@ -60,7 +62,6 @@ class ChatService:
             self._error(session, "INVALID_PAYLOAD", msg_id)
 
     # ---- login, presence ----
-
     def _auth(self, session, body, msg_id):
         username, password = _fields(body, username=str, password=str)
         if session.authenticated:
@@ -104,9 +105,8 @@ class ChatService:
                 self.server.send_message(peer, "PRESENCE", {"username": username, "status": "offline"})
 
     # ---- chat ----
-
     def _msg(self, session, body, msg_id):
-        target, text = _fields(body, target=str, text=str)
+        target, text = body["target"], body["text"]
         if not text.strip() or len(text) > MAX_TEXT:
             raise ValueError("empty or too long")
         deliver = {"sender": session.username, "target": target, "text": text,
@@ -117,7 +117,6 @@ class ChatService:
             self._error(session, self._absent(target), msg_id)
 
     # ---- files ----
-
     def _file_offer(self, session, body, msg_id):
         file_id, target, filename, size, sha256 = _fields(
             body, file_id=str, target=str, filename=str, size_bytes=int, sha256=str)
@@ -196,7 +195,6 @@ class ChatService:
         self._by_stream.pop(t.get("stream_id"), None)
 
     # ---- helpers ----
-
     def _send_to(self, username, msg_type, payload):
         peer = self.server.sessions.by_user(username)
         if peer is not None:
