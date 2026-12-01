@@ -21,7 +21,6 @@
  *   file          {file_id, direction: send|recv, peer, filename, size_bytes, transferred_bytes,
  *                  state: offered|incoming|ready|transferring|verifying|completed|rejected|failed}
  *   error         {code}
- *   net           {rtt_ms, timeout_ms, resent, cwnd}          once a second
  */
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

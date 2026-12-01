@@ -2,13 +2,13 @@
 apps.agent
 ~~~~~~~~~~
 
-The client application, shared by the browser UI (apps.chatapp) and the terminal (apps.cli).
+The client application for the browser UI (apps.chatapp).
 
     UI command   -> Agent method       -> Connection.send()   -> server
-    server reply -> Agent._on_message  -> event list           -> /api/events or the CLI
+    server reply -> Agent._on_message  -> event list           -> /api/events
 
 Events are dicts with a "type": conn, auth_ack, user_list, presence, msg, error,
-file_incoming, file and net (described in static/js/api.js).
+file_incoming and file (described in static/js/api.js).
 """
 import os
 import threading
@@ -282,8 +282,7 @@ class Agent:
             self._file_event(file_id, direction, info, **extra)
 
     def _ticker(self):
-        """Progress bars, the network panel and the login timeout."""
-        last_net = 0.0
+        """File progress and login timeout."""
         while True:
             time.sleep(TICK)
             conn = self._conn
@@ -305,6 +304,3 @@ class Agent:
                 if info["state"] == "transferring" and info["receiver"].received != info["done"]:
                     info["done"] = info["receiver"].received
                     self._file_event(file_id, "recv", info)
-            if self.username and time.monotonic() - last_net >= 1.0:
-                last_net = time.monotonic()
-                self.push("net", **conn.stats())

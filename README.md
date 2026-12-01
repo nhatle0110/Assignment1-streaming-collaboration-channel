@@ -5,7 +5,7 @@ CO3094 **StreapRous** framework: login and presence, global and private chat,
 and file transfer between users through a central server.
 
 All traffic between machines is **UDP**, carrying our own protocol **CCP**
-(CollabNet Channel Protocol, see [protocol-spec.md](protocol-spec.md)):
+(CollabNet Channel Protocol):
 
 - **reliability**: Selective Repeat, one timer per packet, only missing packets are resent;
 - **flow control**: the receiver's window `rwnd` travels in every ACK;
@@ -43,73 +43,34 @@ python start_server.py --port 9000
   python -c "from daemon.users import UserStore as U; s = U('db/users.json'); s.add('minh', 'secret'); s.save()"
   ```
 
-## 3. Connect clients
-
-### Terminal client (terminal 2, 3, ..., any OS)
-
-```bash
-python start_cli.py --host 192.168.56.101 --server-key cert/server_public.pem --username alice
-python start_cli.py --server-key cert/server_public.pem --username bob    # finds the server by UDP broadcast
-```
-
-| Command | Does |
-|---|---|
-| `/broadcast <text>` | message everyone |
-| `/private <user> <text>` | private message |
-| `/users` | online users |
-| `/send <user> <path>` | offer a file |
-| `/accept <id>`, `/reject <id>` | answer an incoming file (the first characters of the id are enough) |
-| `/files` | transfers and their progress |
-| `/net` | RTT, timeout, share of resent packets, congestion window |
-| `/quit` | log out |
-
-Received files go to `downloads/` (option `--download-dir`).
-
-### Browser (Linux, root)
+## 3. Start Web Agents (Linux, root)
 
 The web agent serves the page with the StreapRous raw-socket backend. Raw TCP
-sockets need **Linux and root**: macOS does not deliver TCP segments to raw
-sockets and Windows does not allow sending them. The framework's backend also
-refuses loopback, so use the machine's LAN address. On macOS or Windows, run
-the agent in a Linux VM (VirtualBox, UTM) or WSL 2; the browser can stay on the host.
+sockets need **Linux and root** and the framework refuses loopback, so use the
+machine's LAN IP. Start one agent per browser user, each on its own `--http-port`
+and `--download-dir`:
 
 ```bash
-sudo .venv/bin/python start_chatapp.py --http-ip 192.168.56.103 --http-port 8080 \
-     --server 192.168.56.101:9000 --server-key cert/server_public.pem
-# then open http://192.168.56.103:8080/      (user alice, password demopass)
+# Terminal 2 (user bob, port 8000)
+sudo .venv/bin/python start_chatapp.py --http-ip <LAN_IP> --http-port 8000 \
+     --server 127.0.0.1:9000 --server-key cert/server_public.pem --download-dir downloads_bob
+
+# Terminal 3 (user alice, port 8001)
+sudo .venv/bin/python start_chatapp.py --http-ip <LAN_IP> --http-port 8001 \
+     --server 127.0.0.1:9000 --server-key cert/server_public.pem --download-dir downloads_alice
 ```
 
-Start one agent per browser user, each on its own `--http-port`. Before serving,
-the agent calls the framework's `setup_rst_block()` (iptables), so the kernel
-does not reset connections it does not know about.
+Then open `http://<LAN_IP>:8000/` and `http://<LAN_IP>:8001/` in the browser
+(demo password: `demopass`). Before serving, each agent calls `setup_rst_block()`
+(`iptables`) so the kernel does not reset raw-socket connections.
 
-## 4. Tests: local network simulation
-
-```bash
-python -m unittest discover -s tests -v       # about 2 minutes
-```
-
-- `test_reliable.py`: Selective Repeat, fast retransmit, timeouts and CUBIC, in memory.
-- `test_system.py`: real processes, as if started from several terminals: the server,
-  a network simulator (`tests/netsim.py`, which drops, delays, reorders, duplicates
-  and rate-limits datagrams) and terminal clients and browser users. It covers login and
-  presence, a client killed with `kill -9`, a server crash, discovery, broadcast and private chat,
-  30 messages in order at 30 % loss, encryption on the wire, forged and replayed packets,
-  file transfers checked with SHA-256, a 5-second network outage, and 20 clients at once.
-  Browser users go through the framework's raw-socket HTTP path: `tests/rawhttp.py` puts
-  the browser's TCP segments into the framework's queue and replaces only the raw socket,
-  so no root is needed.
-
-`KEEP_LOGS=1` keeps every process's log.
-
-## 5. Layout
+## 4. Layout
 
 The folders are the framework's own; new files sit where the framework puts things of that kind.
 
 ```text
 start_server.py         central CCP server            (new)
 start_chatapp.py        web agent: UI + CCP client     (new, replaces start_sampleapp.py)
-start_cli.py            terminal client                (new)
 start_backend.py        framework (setup_rst_block is used by start_chatapp.py)
 
 streaprous_socket/      transport
@@ -125,14 +86,13 @@ daemon/                 server processes
   sessions.py, users.py connection table, accounts                                      (new)
 apps/                   web apps (framework's place for sampleapp.py)
   chatapp.py            StreapRous routes /api/* (replaces sampleapp.py)                (new)
-  agent.py, cli.py, filetransfer.py   the client application                           (new)
-www/index.html, static/js/, static/css/   the browser UI (served by the framework)
+  agent.py, filetransfer.py   the client application                                    (new)
+www/index.html, static/js/    plain HTML browser UI (served by the framework)
 db/                     server only: users.json (accounts), server_private.pem (created at first start)
 cert/                   server_public.pem, given to the clients (created at first start)
-tests/                  unit tests and system tests (network simulator)
 ```
 
-## 6. Changes to the framework
+## 5. Changes to the framework
 
 `CollabNet/` started as an exact copy of `CO3094_streaprous/`. Rules we kept:
 original files are changed only at their TODOs (marked `TODO (DONE)`); a change

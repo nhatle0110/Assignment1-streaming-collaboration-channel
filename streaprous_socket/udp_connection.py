@@ -138,14 +138,6 @@ class Connection:
             return (self._reliable.acked_bytes(stream_id),
                     self._reliable.stream_pending(stream_id))
 
-    def stats(self):
-        """Values for the network status panel."""
-        with self._lock:
-            r = self._reliable
-            return {"rtt_ms": None if r.estimated_rtt is None else r.estimated_rtt * 1000,
-                    "resent": r.resent / r.sent if r.sent else 0.0,
-                    "cwnd": round(r.cubic.cwnd, 1), "timeout_ms": r.timeout * 1000}
-
     # ---- receive thread ----
 
     def _receive_loop(self):
